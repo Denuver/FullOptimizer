@@ -1,6 +1,9 @@
 # FullOptimizer
 
 Крутой оптимизатор для windows 10-11
+<img width="256" height="256" alt="060485c3-c3d7-44b4-a533-9ecdd851eb06-5" src="https://github.com/user-attachments/assets/08c690a2-7c47-4161-b7b4-68b9bf94ada9" />
+
+
 
 ## Возможности
 
