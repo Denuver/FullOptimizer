@@ -1,0 +1,171 @@
+#pragma once
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <string>
+#include <vector>
+#include <functional>
+#include <cstdint>
+
+// ============================================================ общее
+extern HWND g_mainHwnd;
+#define WM_APP_TASKDONE (WM_APP + 1)
+#define WM_APP_REDRAW   (WM_APP + 2)
+
+void Log(const std::wstring& s);
+std::vector<std::wstring> LogSnapshot();
+std::wstring LastLog();
+
+std::wstring Fmt(const wchar_t* f, ...);
+std::wstring FormatSize(uint64_t bytes);
+std::wstring ExpandEnv(const std::wstring& s);
+std::wstring ExeDir();
+std::string  ToUtf8(const std::wstring& s);
+std::wstring FromUtf8(const std::string& s);
+std::wstring GuidStr(const GUID& g);
+bool         StrGuid(const std::wstring& s, GUID& g);
+bool         IEq(const std::wstring& a, const std::wstring& b);
+
+DWORD RunHidden(const std::wstring& cmd, std::wstring* out = nullptr, DWORD timeoutMs = 600000);
+void  RunConsole(const std::wstring& cmd);
+void  OpenTarget(const std::wstring& target, const std::wstring& args = L"");
+bool  IsLaptop();
+bool  IsAdmin();
+
+// ============================================================ бэкап (backup.dat рядом с exe)
+// Запись: kind + tweakId + поля. kind: R=реестр, S=служба, V=значение питания, P=схема питания, T=маркер твика
+void BackupLoad();
+void BackupSave();
+bool BackupHas(const std::wstring& kind, const std::wstring& tweak);
+bool BackupGet(const std::wstring& kind, const std::wstring& tweak, std::vector<std::wstring>& f);
+void BackupPut(const std::wstring& kind, const std::wstring& tweak, const std::vector<std::wstring>& f);
+void BackupErase(const std::wstring& kind, const std::wstring& tweak);
+struct BackupRec { std::wstring kind, tweak; std::vector<std::wstring> f; };
+std::vector<BackupRec>& BackupRecs();
+
+// ============================================================ твики
+enum DefKind { DEF_DELETE, DEF_DWORD, DEF_SZ };
+struct RegOp {
+    HKEY root; std::wstring path, name;
+    DWORD type; DWORD d; std::wstring s;           // целевое значение
+    DefKind defKind; DWORD defD; std::wstring defS; // значение Windows по умолчанию (если нет бэкапа)
+};
+RegOp RD (HKEY root, const std::wstring& path, const std::wstring& name, DWORD v, DWORD def);
+RegOp RDx(HKEY root, const std::wstring& path, const std::wstring& name, DWORD v);               // по умолчанию — значения нет
+RegOp RS (HKEY root, const std::wstring& path, const std::wstring& name, const std::wstring& v, const std::wstring& def);
+RegOp RSx(HKEY root, const std::wstring& path, const std::wstring& name, const std::wstring& v);
+
+struct SvcOp { std::wstring name; DWORD start; DWORD defStart; bool defDelayed; };
+struct PowOp { GUID sub, setting; DWORD value, def; };
+
+enum Category { CAT_PERF, CAT_GAMES, CAT_GPU, CAT_NET, CAT_INPUT, CAT_MEM, CAT_UI, CAT_PRIVACY, CAT_SERVICES, CAT_APPS, CAT_EXPERT, CAT_COUNT };
+enum Risk { RISK_SAFE, RISK_MED, RISK_HIGH };
+
+struct Tweak {
+    std::wstring id, title, desc;
+    int  cat = 0, risk = RISK_SAFE;
+    bool rec = false, desktopOnly = false, reboot = false;
+    bool manualRevert = false;                 // не откатывается массово (удалённые приложения)
+    std::vector<RegOp> reg;
+    std::vector<SvcOp> svc;
+    std::vector<PowOp> pow;
+    std::function<std::vector<RegOp>()> dyn;   // операции, вычисляемые на лету (сетевые адаптеры и т.п.)
+    std::function<bool()> check;               // собственная проверка
+    std::function<void()> apply, revert;       // собственные действия
+    std::function<void()> refresh;             // применить без перезахода (SystemParametersInfo и т.п.)
+    // состояние
+    bool available = true, applied = false;
+};
+
+std::vector<Tweak>& Tweaks();
+void InitTweaks();
+const wchar_t* CategoryName(int c);
+const wchar_t* CategoryDesc(int c);
+const wchar_t* CategoryIcon(int c);
+bool IsRecommended(const Tweak& t);
+bool InFullOptimize(const Tweak& t);   // рекомендуемые, кроме удаления приложений
+bool TweakIsApplied(Tweak& t);
+bool TweakIsAvailable(Tweak& t);
+bool ApplyTweak(Tweak& t);
+bool RevertTweak(Tweak& t);
+void RefreshTweakStates();
+int  RevertAllTweaks();
+bool CreateRestorePoint();
+
+// низкоуровневые помощники (для собственных твиков)
+bool   RegWriteDword(HKEY root, const std::wstring& path, const std::wstring& name, DWORD v);
+bool   RegWriteSz(HKEY root, const std::wstring& path, const std::wstring& name, const std::wstring& v);
+bool   RegReadDword(HKEY root, const std::wstring& path, const std::wstring& name, DWORD& v);
+bool   RegReadSz(HKEY root, const std::wstring& path, const std::wstring& name, std::wstring& v);
+bool   RegKeyExists(HKEY root, const std::wstring& path);
+std::vector<std::wstring> RegSubkeys(HKEY root, const std::wstring& path);
+GUID   ActiveScheme();
+std::wstring SchemeName(const GUID& g);
+
+// ============================================================ очистка
+struct Cleaner {
+    std::wstring title, desc;
+    bool sel = false;
+    std::function<std::vector<std::wstring>()> targets;  // папки (очищается содержимое) или маски файлов
+    int special = 0;                                      // 1 = корзина, 2 = DNS
+    std::vector<std::wstring> stopSvc;
+    int64_t size = -1;                                    // -1 = не измерено
+};
+std::vector<Cleaner>& Cleaners();
+void     InitCleaners();
+int64_t  MeasureCleaner(Cleaner& c);
+uint64_t RunCleaner(Cleaner& c);
+
+// ============================================================ автозагрузка
+struct StartupItem {
+    std::wstring name, command, source;
+    HKEY approvedRoot; std::wstring approvedPath;
+    bool enabled = true;
+};
+std::vector<StartupItem> EnumStartup();
+bool SetStartupEnabled(StartupItem& it, bool on);
+
+// ============================================================ установка программ (winget)
+enum { PKG_CHECKING, PKG_ABSENT, PKG_INSTALLED, PKG_QUEUED, PKG_INSTALLING, PKG_FAILED };
+struct Pkg { std::wstring id, name, desc; int group = 0; int state = PKG_CHECKING; bool sel = false; };
+std::vector<Pkg>& Packages();
+const wchar_t* PkgGroupName(int g);
+int  PkgGroupCount();
+void InitPackages();
+int  WingetDetect();                       // 1 — winget работает; заполняет состояния
+bool WingetInstall(Pkg& p, std::wstring& err);
+
+// ============================================================ Fortnite
+struct FortniteInfo {
+    bool iniFound = false, running = false, backup = false;
+    bool perfMode = false, fpsCapped = false, vsync = false, fullscreen = false, nanite = false, rayTracing = false, mouseAccel = false;
+    std::wstring iniPath, installDir, mode, fpsLimit, window, quality, resolution;
+    int shadow = -1, view = -1;
+    float qualityAvg = -1;
+};
+FortniteInfo FortniteScan();
+bool FortniteApplyMax(std::wstring& err);
+bool FortniteRestore(std::wstring& err);
+bool FortniteSelfTest(const std::wstring& copyPath, std::wstring& report);
+bool ProcessRunning(const wchar_t* exe);
+
+// ============================================================ информация о системе
+struct Tip { int level; std::wstring text; };   // 0 = ок, 1 = совет, 2 = важно
+struct SysInfo {
+    std::wstring cpu, gpu, os, build, plan, ramType, monitor;
+    int cores = 0, threads = 0;
+    uint64_t vram = 0, ramTotal = 0, ramUsed = 0, diskTotal = 0, diskFree = 0;
+    int ramSpeed = 0, ramModules = 0, monW = 0, monH = 0, monHz = 0, monMaxHz = 0;
+    double cpuLoad = 0, ramLoad = 0;
+    bool laptop = false, onBattery = false;
+    std::vector<Tip> tips;
+};
+SysInfo& Sys();
+void InitSysInfo();
+void SampleSys();
+void BuildTips();
+std::wstring UptimeStr();
