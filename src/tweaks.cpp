@@ -1,4 +1,4 @@
-﻿#include "app.h"
+#include "app.h"
 #include <powrprof.h>
 #include <mutex>
 #include <cwctype>
@@ -76,11 +76,13 @@ static const GUID SUB_USB    = { 0x2a737441, 0x1930, 0x4402, { 0x8d, 0x77, 0xb2,
 static const GUID USBSUSPEND = { 0x48e6b7a6, 0x50f5, 0x4782, { 0xa5, 0xd4, 0x53, 0xbb, 0x8f, 0x07, 0xe2, 0x26 } };
 static const GUID SUB_PCIE   = { 0x501a4d13, 0x42af, 0x4429, { 0x9f, 0xd1, 0xa8, 0xae, 0x94, 0xcc, 0xc7, 0xb3 } };
 static const GUID PCIEASPM   = { 0xee12f906, 0xd277, 0x404b, { 0xb6, 0xda, 0xe5, 0xfa, 0x1a, 0x57, 0x6d, 0xf5 } };
-static const wchar_t* PLAN_NAME = L"PC Optimizer — Максимальная производительность";
+static const wchar_t* PLAN_NAME = L"FullOptimizer — Максимальная производительность";
 
+// наша схема (старое и новое название программы)
+static bool IsOurPlan(const GUID& g) { std::wstring n = SchemeName(g); return n.find(L"PC Optimizer") != std::wstring::npos || n.find(L"FullOptimizer") != std::wstring::npos; }
 static bool PlanApplied() {
     GUID a = ActiveScheme();
-    return IsEqualGUID(a, G_ULTIMATE) || IsEqualGUID(a, G_HIGH) || SchemeName(a).find(L"PC Optimizer") != std::wstring::npos;
+    return IsEqualGUID(a, G_ULTIMATE) || IsEqualGUID(a, G_HIGH) || IsOurPlan(a);
 }
 
 // ------------------------------------------------------------ bcdedit
@@ -165,7 +167,7 @@ void InitTweaks() {
                 BackupErase(L"P", L"perf.plan");
             } else {
                 PowerSetActiveScheme(nullptr, &G_BALANCED);
-                if (SchemeName(act).find(L"PC Optimizer") != std::wstring::npos) PowerDeleteScheme(nullptr, &act);
+                if (IsOurPlan(act)) PowerDeleteScheme(nullptr, &act);
             }
         };
     }
@@ -890,5 +892,396 @@ void InitTweaks() {
             L"Устаревший способ поиска имён в локальной сети, через который перехватывают пароли в общественных Wi-Fi.");
         t.risk = RISK_MED;
         t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient", L"EnableMulticast", 0) };
+    }
+
+    // ==================================================== пакет 3: ещё твики
+    static const GUID PERFEPP     = { 0x36687f9e, 0xe3a5, 0x4dbf, { 0xb1, 0xdc, 0x15, 0xeb, 0x38, 0x1c, 0x68, 0x63 } };
+    static const GUID IDLEDISABLE = { 0x5d76a2ca, 0xe8c0, 0x402f, { 0xa1, 0x33, 0x21, 0x58, 0x49, 0x2d, 0x58, 0xad } };
+    const std::wstring PERS = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+    const std::wstring EDGEP = L"SOFTWARE\\Policies\\Microsoft\\Edge";
+
+    // --- производительность
+    {
+        Tweak& t = Add(L"perf.epp", CAT_PERF, L"Приоритет производительности над энергосбережением (EPP 0)",
+            L"Процессоры Ryzen и Intel 6-го поколения и новее сами управляют частотой; EPP 0 говорит им «всегда выбирай скорость». Быстрее реакция на нагрузку.");
+        t.risk = RISK_MED; t.desktopOnly = true;
+        t.pow = { { SUB_CPU, PERFEPP, 0, 25 } };
+    }
+    // --- видеокарта
+    {
+        Tweak& t = Add(L"gpu.ulps", CAT_GPU, L"AMD: отключить ULPS (сверхнизкое энергопотребление)",
+            L"Видеокарта AMD не уходит в глубокий сон. Убирает чёрные экраны при пробуждении и задержки при старте игр. Только для видеокарт AMD.");
+        t.risk = RISK_MED; t.reboot = true;
+        t.dyn = [] {
+            std::vector<RegOp> ops;
+            const std::wstring DC = L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";
+            for (auto& k : RegSubkeys(HKLM, DC)) {
+                if (k.size() != 4) continue;
+                DWORD v; std::wstring p = DC + L"\\" + k;
+                if (RegReadDword(HKLM, p, L"EnableUlps", v)) ops.push_back(RD(HKLM, p, L"EnableUlps", 0, 1));
+            }
+            return ops;
+        };
+    }
+    // --- сеть (параметры физических сетевых карт)
+    auto Nic = [](const wchar_t* id, const wchar_t* title, const wchar_t* desc, std::vector<std::wstring> kws, int risk) {
+        Tweak& t = Add(id, CAT_NET, title, desc);
+        t.risk = risk; t.reboot = true;
+        t.dyn = [kws] {
+            std::vector<RegOp> ops;
+            for (auto& k : RegSubkeys(HKLM, NETCLASS)) {
+                if (k.size() != 4) continue;
+                std::wstring p = NETCLASS + L"\\" + k, dev, v;
+                if (!RegReadSz(HKLM, p, L"DeviceInstanceID", dev) || _wcsnicmp(dev.c_str(), L"PCI\\", 4) != 0) continue;
+                for (auto& w : kws) if (RegReadSz(HKLM, p, w, v)) ops.push_back(RS(HKLM, p, w, L"0", L"1"));
+            }
+            return ops;
+        };
+    };
+    Nic(L"net.intmod", L"Отключить Interrupt Moderation",
+        L"Сетевая карта сообщает о каждом пакете сразу, а не пачками. Меньше задержка и разброс пинга; чуть выше нагрузка на процессор.",
+        { L"*InterruptModeration" }, RISK_MED);
+    Nic(L"net.lso", L"Отключить Large Send Offload (LSO)",
+        L"Помогает при скачках пинга и «рывках» в онлайн-играх на некоторых сетевых картах Realtek и Intel.",
+        { L"*LsoV2IPv4", L"*LsoV2IPv6", L"*LsoV1IPv4" }, RISK_MED);
+    Nic(L"net.wol", L"Отключить Wake-on-LAN",
+        L"Компьютер не просыпается сам от сетевых пакетов (частая причина «ПК включился ночью»).",
+        { L"*WakeOnMagicPacket", L"*WakeOnPattern", L"WakeOnLink", L"S5WakeOnLan" }, RISK_SAFE);
+
+    // --- ввод
+    {
+        Tweak& t = Add(L"input.langhotkey", CAT_INPUT, L"Раскладка переключается только Win + Пробел",
+            L"Alt+Shift и Ctrl+Shift больше не сбивают язык посреди игры (в шутерах Shift и Alt нажимаются постоянно). Нужен перезаход в систему.");
+        t.risk = RISK_MED; t.reboot = true;
+        const std::wstring T = L"Keyboard Layout\\Toggle";
+        t.reg = { RS(HKCU, T, L"Hotkey", L"3", L"1"), RS(HKCU, T, L"Language Hotkey", L"3", L"1"), RS(HKCU, T, L"Layout Hotkey", L"3", L"2") };
+    }
+    {
+        Tweak& t = Add(L"input.numlock", CAT_INPUT, L"NumLock включён после входа",
+            L"Цифровой блок клавиатуры работает сразу, без лишнего нажатия NumLock.");
+        t.reg = { RS(HKCU, L"Control Panel\\Keyboard", L"InitialKeyboardIndicators", L"2", L"2147483648") };
+    }
+
+    // --- память и диск
+    {
+        Tweak& t = Add(L"mem.crashdump", CAT_MEM, L"Малый дамп памяти вместо полного",
+            L"При «синем экране» сохраняется мини-дамп (сотни КБ) вместо MEMORY.DMP на гигабайты. Для диагностики мини-дампа хватает.");
+        t.rec = true;
+        t.reg = { RD(HKLM, L"SYSTEM\\CurrentControlSet\\Control\\CrashControl", L"CrashDumpEnabled", 3, 7) };
+    }
+    {
+        Tweak& t = Add(L"mem.thumbsdb", CAT_MEM, L"Не создавать Thumbs.db в сетевых папках",
+            L"Проводник не засоряет сетевые диски и флешки скрытыми файлами эскизов и не блокирует из-за них удаление папок.");
+        t.reg = { RDx(HKCU, L"Software\\Policies\\Microsoft\\Windows\\Explorer", L"DisableThumbsDBOnNetworkFolders", 1) };
+    }
+
+    // --- интерфейс
+    {
+        Tweak& t = Add(L"ui.darkmode", CAT_UI, L"Тёмная тема Windows и приложений",
+            L"Тёмное оформление системы, проводника и приложений Store.");
+        t.reg = { RD(HKCU, PERS, L"AppsUseLightTheme", 0, 1), RD(HKCU, PERS, L"SystemUsesLightTheme", 0, 1) };
+        t.refresh = Broadcast;
+    }
+    {
+        Tweak& t = Add(L"ui.taskbarleft", CAT_UI, L"Кнопка «Пуск» слева",
+            L"Значки панели задач выравниваются по левому краю, как в Windows 10.");
+        t.reg = { RD(HKCU, ADV, L"TaskbarAl", 0, 1) };
+        t.refresh = Broadcast;
+    }
+    {
+        Tweak& t = Add(L"ui.taskview", CAT_UI, L"Убрать кнопку «Представление задач»",
+            L"Меньше лишних значков на панели задач. Win + Tab продолжит работать.");
+        t.reg = { RD(HKCU, ADV, L"ShowTaskViewButton", 0, 1) };
+        t.refresh = Broadcast;
+    }
+    {
+        Tweak& t = Add(L"ui.searchicon", CAT_UI, L"Поиск на панели задач — только значок",
+            L"Широкое поле поиска заменяется компактным значком, места для программ больше.");
+        t.reg = { RD(HKCU, L"Software\\Microsoft\\Windows\\CurrentVersion\\Search", L"SearchboxTaskbarMode", 1, 2) };
+        t.refresh = Broadcast;
+    }
+    {
+        Tweak& t = Add(L"ui.seconds", CAT_UI, L"Секунды в часах на панели задач",
+            L"Удобно засекать время. Минимальная дополнительная нагрузка.");
+        t.reg = { RD(HKCU, ADV, L"ShowSecondsInSystemClock", 1, 0) };
+        t.refresh = Broadcast;
+    }
+    {
+        Tweak& t = Add(L"ui.gallery", CAT_UI, L"Убрать «Галерею» из проводника",
+            L"Пункт «Галерея» пропадает из левой панели проводника Windows 11.");
+        t.reg = { RDx(HKCU, L"Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}", L"System.IsPinnedToNameSpaceTree", 0) };
+    }
+    {
+        Tweak& t = Add(L"ui.shortcutname", CAT_UI, L"Без приписки «— ярлык» у новых ярлыков",
+            L"Созданный ярлык называется как программа, без лишнего «— ярлык» в конце.");
+        t.reg = { RSx(HKCU, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\NamingTemplates", L"ShortcutNameTemplate", L"\"%s.lnk\"") };
+    }
+
+    // --- конфиденциальность
+    {
+        Tweak& t = Add(L"priv.nags", CAT_PRIVACY, L"Убрать навязчивые экраны «Завершите настройку»",
+            L"Никаких полноэкранных предложений OneDrive, Microsoft 365 и Game Pass после обновлений и рекламы в «Параметрах».");
+        t.rec = true;
+        t.reg = { RD(HKCU, CDM, L"SubscribedContent-310093Enabled", 0, 1), RD(HKCU, CDM, L"SubscribedContent-338393Enabled", 0, 1),
+                  RDx(HKCU, L"Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement", L"ScoobeSystemSettingEnabled", 0) };
+    }
+    {
+        Tweak& t = Add(L"priv.searchhistory", CAT_PRIVACY, L"Без истории и «интересного» в поиске",
+            L"Поиск Windows не хранит историю запросов и не показывает картинки дня и подборки в поле поиска.");
+        t.rec = true;
+        const std::wstring SS = L"Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings";
+        t.reg = { RD(HKCU, SS, L"IsDeviceSearchHistoryEnabled", 0, 1), RD(HKCU, SS, L"IsDynamicSearchBoxEnabled", 0, 1) };
+    }
+    {
+        Tweak& t = Add(L"priv.edge", CAT_PRIVACY, L"Edge: без телеметрии, рекомендаций и боковой панели",
+            L"Политики Edge: не отправлять диагностику, не показывать рекомендации и панель Copilot. В Edge появится надпись «Управляется организацией» — это нормально.");
+        t.rec = true;
+        t.reg = { RDx(HKLM, EDGEP, L"DiagnosticData", 0), RDx(HKLM, EDGEP, L"PersonalizationReportingEnabled", 0),
+                  RDx(HKLM, EDGEP, L"ShowRecommendationsEnabled", 0), RDx(HKLM, EDGEP, L"HubsSidebarEnabled", 0) };
+    }
+    {
+        Tweak& t = Add(L"priv.office", CAT_PRIVACY, L"Отключить телеметрию Microsoft Office",
+            L"Word, Excel и другие программы Office не отправляют данные об использовании. Если Office не установлен — ни на что не влияет.");
+        t.rec = true;
+        const std::wstring O = L"Software\\Policies\\Microsoft\\Office\\16.0\\Common\\ClientTelemetry";
+        t.reg = { RDx(HKCU, O, L"DisableTelemetry", 1), RDx(HKCU, O, L"SendTelemetry", 3) };
+    }
+    {
+        Tweak& t = Add(L"priv.ceip", CAT_PRIVACY, L"Отключить программу улучшения качества (CEIP)",
+            L"Windows не отправляет статистику использования в рамках Customer Experience Improvement Program.");
+        t.rec = true;
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\SQMClient\\Windows", L"CEIPEnable", 0) };
+    }
+    {
+        Tweak& t = Add(L"priv.appcompat", CAT_PRIVACY, L"Отключить сбор данных о совместимости программ",
+            L"Отключает инвентаризацию установленных программ и телеметрию приложений (Application Telemetry, Inventory Collector).");
+        t.rec = true;
+        const std::wstring AC = L"SOFTWARE\\Policies\\Microsoft\\Windows\\AppCompat";
+        t.reg = { RDx(HKLM, AC, L"AITEnable", 0), RDx(HKLM, AC, L"DisableInventory", 1), RDx(HKLM, AC, L"DisableUAR", 1) };
+    }
+    {
+        Tweak& t = Add(L"priv.cortana", CAT_PRIVACY, L"Запретить Cortana политикой",
+            L"Cortana не запустится и не будет участвовать в поиске.");
+        t.rec = true;
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search", L"AllowCortana", 0) };
+    }
+    {
+        Tweak& t = Add(L"priv.speech", CAT_PRIVACY, L"Отключить онлайн-распознавание речи",
+            L"Голос не отправляется на серверы Microsoft для распознавания.");
+        t.rec = true;
+        t.reg = { RDx(HKCU, L"Software\\Microsoft\\Speech_OneCore\\Settings\\OnlineSpeechPrivacy", L"HasAccepted", 0) };
+    }
+    {
+        Tweak& t = Add(L"priv.typing", CAT_PRIVACY, L"Отключить «Аналитику ввода»",
+            L"Windows не собирает статистику того, как вы печатаете (автоисправления, подсказки).");
+        t.rec = true;
+        t.reg = { RDx(HKCU, L"Software\\Microsoft\\input\\Settings", L"InsightsEnabled", 0) };
+    }
+    {
+        Tweak& t = Add(L"priv.clipboard", CAT_PRIVACY, L"Не синхронизировать буфер обмена с облаком",
+            L"Скопированный текст не отправляется на другие устройства через учётную запись Microsoft. Журнал Win + V продолжит работать.");
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows\\System", L"AllowCrossDeviceClipboard", 0) };
+    }
+    {
+        Tweak& t = Add(L"priv.location", CAT_PRIVACY, L"Запретить приложениям доступ к местоположению",
+            L"Ни одно приложение не узнает, где вы находитесь. Погода и карты перестанут определять город автоматически.");
+        t.risk = RISK_MED;
+        t.reg = { RS(HKLM, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location", L"Value", L"Deny", L"Allow") };
+    }
+
+    // --- службы
+    S(L"svc.browserupd", L"Службы обновления браузеров — вручную",
+      L"Edge, Chrome и Brave не держат свои службы обновления запущенными с момента включения ПК. Браузеры всё равно обновятся при запуске.",
+      { { L"edgeupdate", MAN, AUTO, true }, { L"edgeupdatem", MAN, MAN, false }, { L"gupdate", MAN, AUTO, true }, { L"gupdatem", MAN, MAN, false },
+        { L"brave", MAN, AUTO, true }, { L"bravem", MAN, MAN, false } }, true, RISK_SAFE);
+    S(L"svc.diagsvc", L"Служба выполнения диагностики",
+      L"Запускает диагностические сценарии по запросу Microsoft. Обычному пользователю не нужна.",
+      { { L"diagsvc", DIS, MAN, false } }, false, RISK_SAFE);
+    S(L"svc.ssdp", L"Обнаружение SSDP и узел UPnP",
+      L"Поиск DLNA-устройств в сети. После отключения телевизоры и медиасерверы перестанут находиться через «Сеть». На UPnP в роутере (открытие портов для игр) не влияет.",
+      { { L"SSDPSRV", DIS, MAN, false }, { L"upnphost", DIS, MAN, false } }, false, RISK_MED);
+    S(L"svc.hotspot", L"Мобильный хот-спот",
+      L"Только если не раздаёте интернет с компьютера по Wi-Fi.",
+      { { L"icssvc", DIS, MAN, false } }, false, RISK_MED);
+    S(L"svc.sensors", L"Службы датчиков",
+      L"Датчики освещённости, ориентации и движения. На настольном ПК их нет.",
+      { { L"SensorService", DIS, MAN, false }, { L"SensrSvc", DIS, MAN, false }, { L"SensorDataService", DIS, MAN, false } }, false, RISK_MED);
+    Tweaks().back().desktopOnly = true;
+    S(L"svc.biometric", L"Биометрия (Windows Hello)",
+      L"Только если не входите в систему по отпечатку пальца или лицу.",
+      { { L"WbioSrvc", DIS, MAN, false } }, false, RISK_MED);
+    S(L"svc.smartcard", L"Смарт-карты",
+      L"Только если не используете смарт-карты и USB-токены (Рутокен, JaCarta для ЭЦП и Госуслуг) — иначе они перестанут работать.",
+      { { L"SCardSvr", DIS, MAN, false }, { L"ScDeviceEnum", DIS, MAN, false }, { L"SCPolicySvc", DIS, MAN, false } }, false, RISK_MED);
+
+    // --- экспериментальные
+    {
+        Tweak& t = Add(L"exp.idle", CAT_EXPERT, L"Запретить процессору простой (Idle Disable)",
+            L"Ядра никогда не уходят в состояния сна C-state: минимальная задержка «пробуждения». Цена — 100% загрузки в диспетчере задач, сильный нагрев и шум. Только для коротких сессий и хорошего охлаждения.");
+        t.risk = RISK_HIGH; t.desktopOnly = true;
+        t.pow = { { SUB_CPU, IDLEDISABLE, 1, 0 } };
+    }
+    {
+        Tweak& t = Add(L"exp.ntfsmem", CAT_EXPERT, L"Больше памяти под кэш NTFS (NtfsMemoryUsage 2)",
+            L"Файловая система выделяет больше памяти под служебные структуры — помогает при работе с огромным числом файлов. При 8 ГБ ОЗУ и меньше не включайте.");
+        t.risk = RISK_MED; t.reboot = true;
+        t.reg = { RDx(HKLM, FS, L"NtfsMemoryUsage", 2) };
+    }
+
+    // ==================================================== пакет 4: твики из Hone, Risxn, Xilly, Lecctron, Melody
+    // --- сеть (Hone: «Optimize Network Adapter Settings», «Disable Deprecated Network Features», «Optimize TCP», «DSCP»)
+    Nic(L"net.rsc", L"Отключить Receive Segment Coalescing (RSC)",
+        L"Сетевая карта не склеивает входящие пакеты в один большой — каждый пакет игры обрабатывается сразу. Меньше задержка, чуть выше нагрузка на CPU.",
+        { L"*RscIPv4", L"*RscIPv6" }, RISK_MED);
+    Nic(L"net.flow", L"Отключить Flow Control",
+        L"Сетевая карта не просит роутер «притормозить» передачу при нагрузке. Убирает микропаузы в сети на некоторых роутерах.",
+        { L"*FlowControl" }, RISK_MED);
+    {
+        Tweak& t = Add(L"net.netbios", CAT_NET, L"Отключить NetBIOS поверх TCP/IP",
+            L"Устаревший протокол имён локальной сети: лишний широковещательный трафик и уязвимости. Старые сетевые папки по имени компьютера могут перестать открываться.");
+        t.risk = RISK_MED; t.reboot = true;
+        t.dyn = [] {
+            std::vector<RegOp> ops;
+            const std::wstring NBT = L"SYSTEM\\CurrentControlSet\\Services\\NetBT\\Parameters\\Interfaces";
+            for (auto& k : RegSubkeys(HKLM, NBT)) if (k.rfind(L"Tcpip_", 0) == 0) ops.push_back(RD(HKLM, NBT + L"\\" + k, L"NetbiosOptions", 2, 0));
+            return ops;
+        };
+    }
+    {
+        Tweak& t = Add(L"net.tunnels", CAT_NET, L"Отключить IPv6-туннели (Teredo, 6to4, ISATAP)",
+            L"Виртуальные туннельные адаптеры, которые почти никому не нужны. Обычный IPv6 продолжит работать. Может понадобиться для голосового чата Xbox.");
+        t.risk = RISK_MED; t.reboot = true;
+        t.reg = { RDx(HKLM, L"SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters", L"DisabledComponents", 0x01) };
+    }
+    {
+        Tweak& t = Add(L"net.mdns", CAT_NET, L"Отключить mDNS (многоадресный DNS)",
+            L"Windows перестаёт рассылать по сети запросы обнаружения устройств. Chromecast и некоторые сетевые принтеры могут перестать находиться автоматически.");
+        t.risk = RISK_MED;
+        t.reg = { RDx(HKLM, L"SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters", L"EnableMDNS", 0) };
+    }
+    {
+        Tweak& t = Add(L"net.ports", CAT_NET, L"Больше сетевых портов и быстрее их освобождение",
+            L"Максимум исходящих портов TCP — 65534, закрытые соединения освобождаются за 30 секунд вместо 120. Помогает торрентам, лаунчерам и серверам с множеством соединений.");
+        t.risk = RISK_MED; t.reboot = true;
+        const std::wstring TP = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
+        t.reg = { RDx(HKLM, TP, L"MaxUserPort", 65534), RDx(HKLM, TP, L"TcpTimedWaitDelay", 30) };
+    }
+    {
+        Tweak& t = Add(L"net.dscp", CAT_NET, L"Приоритет трафика игр (QoS DSCP 46)",
+            L"Пакеты CS2, Dota 2, Fortnite, Apex, Valorant, Rust и других игр помечаются как срочные. Работает, только если роутер учитывает QoS — многие домашние роутеры эту метку игнорируют.");
+        t.risk = RISK_MED; t.reboot = true;
+        t.dyn = [] {
+            std::vector<RegOp> ops;
+            ops.push_back(RSx(HKLM, L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\QoS", L"Do not use NLA", L"1"));
+            for (auto exe : { L"cs2.exe", L"dota2.exe", L"FortniteClient-Win64-Shipping.exe", L"r5apex.exe", L"r5apex_dx12.exe", L"VALORANT-Win64-Shipping.exe",
+                              L"RustClient.exe", L"TslGame.exe", L"Overwatch.exe", L"GTA5.exe" }) {
+                std::wstring k = std::wstring(L"SOFTWARE\\Policies\\Microsoft\\Windows\\QoS\\PCOptimizer ") + exe;
+                ops.push_back(RSx(HKLM, k, L"Version", L"1.0"));
+                ops.push_back(RSx(HKLM, k, L"Application Name", exe));
+                ops.push_back(RSx(HKLM, k, L"Protocol", L"*"));
+                ops.push_back(RSx(HKLM, k, L"Local Port", L"*"));
+                ops.push_back(RSx(HKLM, k, L"Local IP", L"*"));
+                ops.push_back(RSx(HKLM, k, L"Local IP Prefix Length", L"*"));
+                ops.push_back(RSx(HKLM, k, L"Remote Port", L"*"));
+                ops.push_back(RSx(HKLM, k, L"Remote IP", L"*"));
+                ops.push_back(RSx(HKLM, k, L"Remote IP Prefix Length", L"*"));
+                ops.push_back(RSx(HKLM, k, L"DSCP Value", L"46"));
+                ops.push_back(RSx(HKLM, k, L"Throttle Rate", L"-1"));
+            }
+            return ops;
+        };
+    }
+
+    // --- видеокарта (Hone: «General NVIDIA Optimizations»)
+    {
+        Tweak& t = Add(L"gpu.nvtelemetry", CAT_GPU, L"NVIDIA: отключить телеметрию драйвера",
+            L"Драйвер и панель управления NVIDIA не отправляют данные об использовании. На работу видеокарты и игры не влияет.");
+        t.rec = true;
+        t.dyn = [] {
+            std::vector<RegOp> ops;
+            if (!RegKeyExists(HKLM, L"SOFTWARE\\NVIDIA Corporation")) return ops;
+            ops.push_back(RDx(HKLM, L"SOFTWARE\\NVIDIA Corporation\\NvControlPanel2\\Client", L"OptInOrOutPreference", 0));
+            for (auto n : { L"EnableRID44231", L"EnableRID64640", L"EnableRID66610" })
+                ops.push_back(RDx(HKLM, L"SOFTWARE\\NVIDIA Corporation\\Global\\FTS", n, 0));
+            ops.push_back(RDx(HKLM, L"SYSTEM\\CurrentControlSet\\Services\\nvlddmkm\\Global\\Startup", L"SendTelemetryData", 0));
+            return ops;
+        };
+    }
+
+    // --- ввод (энергосбережение отдельных USB-устройств — классика твик-паков)
+    {
+        Tweak& t = Add(L"input.usbdevpower", CAT_INPUT, L"Отключить энергосбережение у каждого USB-устройства",
+            L"Мышь, клавиатура, гарнитура и другие USB-устройства не переходят в режим экономии сами по себе. Убирает «пропуски» первого движения и щелчки в звуке. Дополняет твик «Отключить энергосбережение USB».");
+        t.risk = RISK_MED; t.reboot = true;
+        t.dyn = [] {
+            std::vector<RegOp> ops;
+            const std::wstring EU = L"SYSTEM\\CurrentControlSet\\Enum\\USB";
+            for (auto& dev : RegSubkeys(HKLM, EU))
+                for (auto& inst : RegSubkeys(HKLM, EU + L"\\" + dev)) {
+                    std::wstring p = EU + L"\\" + dev + L"\\" + inst + L"\\Device Parameters";
+                    DWORD v;
+                    for (auto n : { L"EnhancedPowerManagementEnabled", L"AllowIdleIrpInD3", L"SelectiveSuspendEnabled" })
+                        if (RegReadDword(HKLM, p, n, v)) ops.push_back(RD(HKLM, p, n, 0, 1));
+                }
+            return ops;
+        };
+    }
+
+    // --- игры
+    {
+        Tweak& t = Add(L"games.storeauto", CAT_GAMES, L"Не обновлять приложения Microsoft Store в фоне",
+            L"Store не скачивает обновления приложений посреди игры. Обновить их можно вручную в Store → Библиотека. Игры Game Pass тоже будут обновляться вручную.");
+        t.risk = RISK_MED;
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\WindowsStore", L"AutoDownload", 2) };
+    }
+    {
+        Tweak& t = Add(L"games.toasts", CAT_GAMES, L"Отключить всплывающие уведомления Windows",
+            L"Никаких баннеров поверх игры. Уведомления остаются в центре уведомлений. Discord, Telegram и другие тоже перестанут показывать всплывающие окна Windows.");
+        t.risk = RISK_MED;
+        t.reg = { RD(HKCU, L"Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications", L"ToastEnabled", 0, 1) };
+    }
+
+    // --- интерфейс
+    {
+        Tweak& t = Add(L"ui.aeroshake", CAT_UI, L"Отключить «встряхивание» окон (Aero Shake)",
+            L"Случайная тряска окна мышью больше не сворачивает все остальные окна.");
+        t.reg = { RDx(HKCU, ADV, L"DisallowShaking", 1) };
+    }
+
+    // --- конфиденциальность
+    {
+        Tweak& t = Add(L"priv.cdp", CAT_PRIVACY, L"Отключить «Обмен с устройствами поблизости»",
+            L"Windows не ищет телефоны и ПК рядом для передачи файлов и продолжения работы на другом устройстве.");
+        t.rec = true;
+        const std::wstring CDP = L"Software\\Microsoft\\Windows\\CurrentVersion\\CDP";
+        t.reg = { RD(HKCU, CDP, L"RomeSdkChannelUserAuthzPolicy", 0, 1), RD(HKCU, CDP, L"CdpSessionUserAuthzPolicy", 0, 1) };
+    }
+    {
+        Tweak& t = Add(L"priv.settingsync", CAT_PRIVACY, L"Не синхронизировать настройки с учётной записью Microsoft",
+            L"Тема, пароли Wi-Fi и параметры Windows не загружаются в облако Microsoft и не переносятся на другие ПК.");
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows\\SettingSync", L"DisableSettingSync", 2),
+                  RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows\\SettingSync", L"DisableSettingSyncUserOverride", 1) };
+    }
+
+    // --- службы
+    S(L"svc.phone", L"Телефонная служба",
+      L"Звонки через «Связь с телефоном». Если не звоните с компьютера через телефон — не нужна.",
+      { { L"PhoneSvc", DIS, MAN, false } }, false, RISK_MED);
+    S(L"svc.lmhosts", L"Модуль поддержки NetBIOS через TCP/IP",
+      L"Нужен только для старых сетевых папок по имени компьютера. Включайте вместе с отключением NetBIOS.",
+      { { L"lmhosts", DIS, MAN, false } }, false, RISK_MED);
+
+    // --- экспериментальные (bcdedit и недокументированное из паков)
+    Bcd(L"exp.x2apic", L"Режим x2APIC (x2apicpolicy enable)",
+        L"Расширенный контроллер прерываний процессора. На современных CPU обычно уже включён — твик из паков Xilly/Lecctron, эффект чаще всего нулевой.",
+        L"x2apicpolicy", L"enable", RISK_MED);
+    Bcd(L"exp.legacyapic", L"Без устаревшего режима APIC (uselegacyapicmode no)",
+        L"Запрещает Windows откатываться на старый режим прерываний. Пара к x2APIC; на большинстве систем ничего не меняет.",
+        L"uselegacyapicmode", L"no", RISK_MED);
+    {
+        Tweak& t = Add(L"exp.nolazy", CAT_EXPERT, L"MMCSS без «ленивого» режима (NoLazyMode)",
+            L"Недокументированный параметр планировщика мультимедиа: служба не переходит в экономный режим между задачами. Популярен в паках, эффект официально не подтверждён.");
+        t.risk = RISK_MED; t.reboot = true;
+        t.reg = { RDx(HKLM, MM, L"NoLazyMode", 1), RDx(HKLM, MM, L"AlwaysOn", 1) };
     }
 }

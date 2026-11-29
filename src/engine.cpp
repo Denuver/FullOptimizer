@@ -308,6 +308,17 @@ int RevertAllTweaks() {
         if (tw[i].manualRevert) { Log(L"• " + tw[i].title + L" — переустановите из Microsoft Store при необходимости"); BackupErase(L"T", tw[i].id); BackupSave(); continue; }
         Log(L"↺ " + tw[i].title); RevertTweak(tw[i]); n++;
     }
+    // игровые бусты и любые другие изменения, для которых в этом сеансе нет объекта твика
+    auto& recs = BackupRecs();
+    std::vector<std::wstring> orphans;
+    for (auto& r : recs) if (r.kind == L"T") orphans.push_back(r.tweak);
+    for (auto& id : orphans) {
+        for (size_t i = recs.size(); i-- > 0;)
+            if (recs[i].kind == L"R" && recs[i].tweak == id && recs[i].f.size() >= 6) { RestoreRegRec(recs[i]); recs.erase(recs.begin() + i); }
+        BackupErase(L"T", id);
+        Log(L"↺ " + id); n++;
+    }
+    BackupSave();
     return n;
 }
 
@@ -315,7 +326,7 @@ bool CreateRestorePoint() {
     RegWriteDword(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRestore", L"SystemRestorePointCreationFrequency", 0);
     std::wstring drive = ExpandEnv(L"%SystemDrive%") + L"\\";
     std::wstring cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"try { Enable-ComputerRestore -Drive '" + drive +
-        L"' -ErrorAction Stop; Checkpoint-Computer -Description 'PC Optimizer' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }\"";
+        L"' -ErrorAction Stop; Checkpoint-Computer -Description 'FullOptimizer' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }\"";
     std::wstring out;
     DWORD code = RunHidden(cmd, &out, 300000);
     if (code == 0) { Log(L"✔ Точка восстановления создана"); return true; }

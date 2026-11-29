@@ -179,6 +179,9 @@ void InitCleaners() {
         [] { return E({ L"%LOCALAPPDATA%\\FortniteGame\\Saved\\Logs", L"%LOCALAPPDATA%\\FortniteGame\\Saved\\Crashes", L"%LOCALAPPDATA%\\CrashReportClient" }); });
     AddC(L"Распакованные установщики драйверов", L"C:\\AMD, C:\\NVIDIA и загрузчик NVIDIA — остаются после установки драйвера", false,
         [] { return E({ L"%SystemDrive%\\AMD", L"%SystemDrive%\\NVIDIA", L"%ProgramData%\\NVIDIA Corporation\\Downloader" }); });
+    AddC(L"Список недавних документов", L"Ярлыки недавно открытых файлов и списки переходов на панели задач (как в Hone)", false,
+        [] { return E({ L"%APPDATA%\\Microsoft\\Windows\\Recent\\*.lnk", L"%APPDATA%\\Microsoft\\Windows\\Recent\\AutomaticDestinations",
+                        L"%APPDATA%\\Microsoft\\Windows\\Recent\\CustomDestinations" }); });
     AddC(L"Кэш эскизов", L"Миниатюры картинок и видео в проводнике, пересоздаются автоматически", false,
         [] { return E({ L"%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer\\thumbcache_*.db" }); });
     AddC(L"Корзина", L"Файлы будут удалены безвозвратно", false, [] { return std::vector<std::wstring>{}; }).special = 1;

@@ -24,8 +24,37 @@ static std::unordered_map<uint64_t, float> g_anim;
 static std::vector<R> g_clips;
 static float g_scrollOff = 0;
 static LARGE_INTEGER g_last{}, g_freq{};
+static ID2D1Layer* g_layer = nullptr;
+static bool g_themeDirty = false;
 
 static bool g_animSeen = false;
+
+// ------------------------------------------------------------ темы
+uint32_t BG = 0x0E1016, SIDE = 0x11141C, CARD = 0x161A24, CARD2 = 0x1B2030, BORDER = 0x242938, TRACK = 0x262B38,
+         TEXT = 0xEEF0F6, MUTED = 0x8A90A2, DIM = 0x5A6074,
+         ACC1 = 0x7C5CFF, ACC2 = 0x00C8FF, HERO1 = 0x2E2378, HERO2 = 0x0B4C6A,
+         GREEN = 0x3DDC97, YELLOW = 0xFFB547, RED = 0xFF5C7A, BLUE = 0x7FD8FF;
+bool animOn = true, glowOn = true;
+
+static const Theme THEMES[] = {
+    //  название         описание                         bg        side      card      card2     border    track     acc1      acc2      hero1     hero2
+    { L"Неон",          L"Фиолетовый и бирюзовый",       0x0E1016, 0x11141C, 0x161A24, 0x1B2030, 0x242938, 0x262B38, 0x7C5CFF, 0x00C8FF, 0x2E2378, 0x0B4C6A },
+    { L"Океан",         L"Глубокий синий",               0x0B1016, 0x0E141C, 0x131B25, 0x18222E, 0x22303E, 0x22303E, 0x0EA5E9, 0x22D3EE, 0x0C3B5E, 0x0B5A66 },
+    { L"Изумруд",       L"Спокойный зелёный",            0x0C110F, 0x0F1512, 0x141C18, 0x1A241F, 0x24312A, 0x24312A, 0x10B981, 0x84CC16, 0x0F4D3A, 0x3A5410 },
+    { L"Закат",         L"Тёплый коралловый",            0x120E10, 0x161114, 0x1D171A, 0x251D21, 0x33282D, 0x33282D, 0xFF5C7A, 0xFFB547, 0x5A1F33, 0x6B3A12 },
+    { L"Красный геймер", L"Агрессивный красный",          0x100D0D, 0x151010, 0x1C1515, 0x241B1B, 0x332626, 0x332626, 0xFF3B3B, 0xFF8A00, 0x5A1414, 0x5A3008 },
+    { L"Киберпанк",     L"Розовый неон и жёлтый",        0x0F0D14, 0x13101A, 0x1A1523, 0x211B2C, 0x30263D, 0x30263D, 0xFF2E97, 0xFFE600, 0x5A1046, 0x5A4E0A },
+    { L"Лаванда",       L"Мягкий сиреневый и розовый",   0x100E15, 0x14111B, 0x1A1623, 0x211C2C, 0x2E273D, 0x2E273D, 0xA78BFA, 0xF472B6, 0x3B2A6B, 0x5C2346 },
+    { L"AMOLED",        L"Чистый чёрный для OLED-экранов", 0x000000, 0x050506, 0x0C0C0F, 0x141418, 0x1E1E24, 0x1E1E24, 0x8B5CF6, 0x6366F1, 0x1E1A3A, 0x141440 },
+};
+int ThemeCount() { return (int)(sizeof THEMES / sizeof THEMES[0]); }
+const Theme& ThemeAt(int i) { return THEMES[(i >= 0 && i < ThemeCount()) ? i : 0]; }
+void ApplyTheme(int i) {
+    const Theme& t = ThemeAt(i);
+    BG = t.bg; SIDE = t.side; CARD = t.card; CARD2 = t.card2; BORDER = t.border; TRACK = t.track;
+    ACC1 = t.acc1; ACC2 = t.acc2; HERO1 = t.hero1; HERO2 = t.hero2;
+    g_themeDirty = true;
+}
 
 D2D1_COLOR_F Mix(D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
     return D2D1::ColorF(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t);
@@ -66,11 +95,14 @@ static ID2D1LinearGradientBrush* MakeGrad(D2D1_COLOR_F a, D2D1_COLOR_F b) {
 void CreateResources() {
     rt->CreateSolidColorBrush(C(0xFFFFFF), &g_brush);
     g_accent = MakeGrad(C(ACC1), C(ACC2));
+    rt->CreateLayer(&g_layer);
     rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    g_themeDirty = false;
 }
 void ReleaseResources() {
     if (g_brush) g_brush->Release(), g_brush = nullptr;
     if (g_accent) g_accent->Release(), g_accent = nullptr;
+    if (g_layer) g_layer->Release(), g_layer = nullptr;
     for (auto& kv : g_grads) kv.second->Release();
     g_grads.clear();
     for (auto& kv : g_glows) kv.second->Release();
@@ -84,7 +116,19 @@ void BeginFrame() {
     if (dt > 0.05f) dt = 0.05f;
     if (dt < 0.001f) dt = 0.001f;
     animating = false; wantHand = false; g_clips.clear(); g_scrollOff = 0;
+    if (g_themeDirty && rt) {   // тема сменилась — пересоздаём фирменный градиент
+        if (g_accent) g_accent->Release();
+        g_accent = MakeGrad(C(ACC1), C(ACC2));
+        g_themeDirty = false;
+    }
 }
+
+void BeginFade(float opacity) {
+    if (!g_layer) return;
+    rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                        D2D1::IdentityMatrix(), opacity), g_layer);
+}
+void EndFade() { if (g_layer) rt->PopLayer(); }
 void EndFrame() {
     in.pressed = false; in.wheel = 0;
     if (in.released) { in.released = false; }
@@ -100,6 +144,7 @@ float Anim(uint64_t id, float target, float speed) {
     auto it = g_anim.find(id);
     if (it == g_anim.end()) { g_anim[id] = target; return target; }
     float& v = it->second;
+    if (!animOn) { v = target; return v; }   // анимации выключены в настройках
     float k = 1.f - std::exp(-speed * dt);
     v += (target - v) * k;
     if (std::fabs(target - v) < 0.002f) v = target; else animating = true;
@@ -112,6 +157,7 @@ float AnimFrom(uint64_t id, float from, float target, float speed) {
 }
 
 void Glow(float cx, float cy, float r, uint32_t rgb, float alpha) {
+    if (!glowOn) return;
     ID2D1RadialGradientBrush* br = nullptr;
     auto it = g_glows.find(rgb);
     if (it == g_glows.end()) {
@@ -233,8 +279,8 @@ bool Button(uint64_t id, R r, const std::wstring& label, BtnKind k, bool enabled
         if (h > 0) Fill(r, C(0xFFFFFF, 0.08f * std::min(h, 1.f) - (h > 1 ? 0.12f : 0)), rad);
         fg = C(0xFFFFFF, op); break;
     case BTN_SECONDARY:
-        Fill(r, Mix(C(0x1D2230), C(0x2A3042), std::min(h, 1.f)), rad);
-        Stroke(r, C(0x2E3446, op), rad);
+        Fill(r, Mix(C(CARD2), Mix(C(CARD2), C(0xFFFFFF), 0.08f), std::min(h, 1.f)), rad);
+        Stroke(r, Mix(C(BORDER, op), C(0xFFFFFF, op), 0.05f), rad);
         fg = C(0xDCE0EA, op); break;
     case BTN_GHOST:
         Fill(r, C(0x232838, 0.9f * std::min(h, 1.f)), rad);
@@ -254,7 +300,7 @@ void DrawToggle(uint64_t id, R r, bool on, bool enabled, float hover) {
     float t = Anim(id, on ? 1.f : 0.f, 16.f);
     float op = enabled ? 1.f : 0.35f;
     float h = r.bottom - r.top, rad = h / 2;
-    Fill(r, C(0x2A2F3D, op), rad);
+    Fill(r, C(TRACK, op), rad);
     if (t > 0.001f) FillAccent(r, rad, t * op);
     float kr = rad - 3 - (1 - hover) * 0.5f + hover * 0.5f;
     float kx = r.left + rad + t * ((r.right - r.left) - 2 * rad);
@@ -277,7 +323,7 @@ void Progress(R r, float frac, D2D1_COLOR_F track) {
 }
 void Ring(float cx, float cy, float radius, float thick, float frac) {
     frac = std::max(0.f, std::min(1.f, frac));
-    g_brush->SetColor(C(0x262B38));
+    g_brush->SetColor(C(TRACK));
     rt->DrawEllipse(D2D1::Ellipse({ cx, cy }, radius, radius), g_brush, thick);
     if (frac <= 0.001f) return;
     g_accent->SetStartPoint({ cx - radius, cy - radius }); g_accent->SetEndPoint({ cx + radius, cy + radius }); g_accent->SetOpacity(1);
@@ -339,7 +385,7 @@ void BeginScroll(uint64_t id, R view) {
     float maxS = std::max(0.f, s.content - viewH);
     if (in.wheel != 0 && Hit(view)) { s.target -= in.wheel * 110.f; in.wheel = 0; }
     s.target = std::max(0.f, std::min(maxS, s.target));
-    float k = 1.f - std::exp(-16.f * dt);
+    float k = animOn ? 1.f - std::exp(-16.f * dt) : 1.f;
     s.y += (s.target - s.y) * k;
     if (std::fabs(s.target - s.y) < 0.3f) s.y = s.target; else animating = true;
     PushClip(view);

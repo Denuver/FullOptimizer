@@ -11,6 +11,12 @@
 #include <functional>
 #include <cstdint>
 
+// ============================================================ о программе
+#define APP_NAME    L"FullOptimizer"
+#define APP_VERSION L"2.3"
+#define APP_AUTHOR  L"Denuver"
+#define APP_GITHUB  L"https://github.com/Denuver"
+
 // ============================================================ общее
 extern HWND g_mainHwnd;
 #define WM_APP_TASKDONE (WM_APP + 1)
@@ -130,14 +136,37 @@ std::vector<StartupItem> EnumStartup();
 bool SetStartupEnabled(StartupItem& it, bool on);
 
 // ============================================================ установка программ (winget)
-enum { PKG_CHECKING, PKG_ABSENT, PKG_INSTALLED, PKG_QUEUED, PKG_INSTALLING, PKG_FAILED };
-struct Pkg { std::wstring id, name, desc; int group = 0; int state = PKG_CHECKING; bool sel = false; };
+enum { PKG_CHECKING, PKG_ABSENT, PKG_INSTALLED, PKG_QUEUED, PKG_INSTALLING, PKG_FAILED, PKG_REMOVING, PKG_UPDATING };
+struct Pkg { std::wstring id, name, desc; int group = 0; int state = PKG_CHECKING; bool sel = false, upgrade = false; };
 std::vector<Pkg>& Packages();
 const wchar_t* PkgGroupName(int g);
 int  PkgGroupCount();
 void InitPackages();
 int  WingetDetect();                       // 1 — winget работает; заполняет состояния
 bool WingetInstall(Pkg& p, std::wstring& err);
+bool WingetUpgrade(Pkg& p, std::wstring& err);
+bool WingetUninstall(Pkg& p, std::wstring& err);
+
+// диагностика (diag.cpp)
+struct PingResult { std::wstring name, host, ip; int ms = -1, loss = 0; };
+std::vector<PingResult> PingTest(std::function<void(int)> progress);
+struct BigFile { std::wstring path; uint64_t size = 0; };
+std::vector<BigFile> FindBigFiles(uint64_t minSize, int maxCount, std::function<void(const std::wstring&)> progress);
+std::wstring ExportTweakProfile();                      // путь к сохранённому файлу или ""
+std::vector<std::wstring> ReadTweakProfile(const std::wstring& path);
+std::wstring PickProfileFile(HWND owner);
+
+// ============================================================ игровой буст (games.cpp)
+enum { GCFG_NONE, GCFG_FORTNITE, GCFG_CS2, GCFG_APEX, GCFG_MINECRAFT };
+struct GameInfo { std::wstring key, name, source, dir, exe; int cfg = GCFG_NONE; };
+std::vector<GameInfo> DetectGames();
+std::vector<Tweak>& GameTweaks();
+Tweak& GameBoostTweak(const GameInfo& g);   // приоритет CPU + мощная видеокарта для exe игры
+bool GameCfgAvailable(int cfg);
+bool GameCfgApplied(int cfg);
+bool GameCfgApply(int cfg, std::wstring& err);
+bool GameCfgRestore(int cfg, std::wstring& err);
+std::wstring SteamPath();
 
 // ============================================================ Fortnite
 struct FortniteInfo {

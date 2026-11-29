@@ -1,5 +1,5 @@
 @echo off
-rem Builds PCOptimizer.exe with Visual Studio 2022 (MSVC)
+rem Builds FullOptimizer.exe with Visual Studio 2022 (MSVC)
 setlocal
 cd /d "%~dp0"
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -9,6 +9,8 @@ if not defined VS (
   exit /b 1
 )
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
+set "OUT=FullOptimizer.exe"
+if not "%~1"=="" set "OUT=%~1"
 if not exist build mkdir build
 
 set RES=
@@ -17,9 +19,9 @@ if exist src\app.rc (
   set RES=build\app.res
 )
 
-cl /nologo /std:c++17 /O2 /MT /EHsc /utf-8 /W3 /DUNICODE /D_UNICODE /Fobuild\ /Fe:PCOptimizer.exe src\*.cpp %RES% ^
+cl /nologo /std:c++17 /O2 /MT /EHsc /utf-8 /W3 /DUNICODE /D_UNICODE /Fobuild\ /Fe:"%OUT%" src\*.cpp %RES% ^
    /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'" ^
-   d2d1.lib dwrite.lib dwmapi.lib dxgi.lib windowscodecs.lib powrprof.lib shell32.lib ole32.lib advapi32.lib user32.lib
+   d2d1.lib dwrite.lib dwmapi.lib dxgi.lib windowscodecs.lib powrprof.lib shell32.lib ole32.lib advapi32.lib user32.lib ws2_32.lib iphlpapi.lib comdlg32.lib
 if errorlevel 1 exit /b 1
 echo.
-echo Build OK: %~dp0PCOptimizer.exe
+echo Build OK: %OUT%
