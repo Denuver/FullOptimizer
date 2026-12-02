@@ -378,7 +378,8 @@ void InitTweaks() {
     }
     {
         Tweak& t = Add(L"input.kbd", CAT_INPUT, L"Минимальная задержка повтора клавиш",
-            L"Удержание клавиши начинает повторять символ почти сразу и с максимальной скоростью.");
+            L"Повтор символа начинается через 0.25 с удержания вместо 0.5 с. Если при наборе появляются двойные буквы — не включайте или откатите.");
+        t.risk = RISK_MED;
         t.reg = { RS(HKCU, L"Control Panel\\Keyboard", L"KeyboardDelay", L"0", L"1"), RS(HKCU, L"Control Panel\\Keyboard", L"KeyboardSpeed", L"31", L"31") };
         t.refresh = [] {
             SystemParametersInfoW(SPI_SETKEYBOARDDELAY, SzInt(HKCU, L"Control Panel\\Keyboard", L"KeyboardDelay", 1), nullptr, SPIF_SENDCHANGE);
@@ -785,11 +786,19 @@ void InitTweaks() {
         t.reg = { RDx(HKLM, P, L"CpuPriorityClass", 4), RDx(HKLM, P, L"IoPriority", 3) };
     }
     {
-        Tweak& t = Add(L"exp.queue", CAT_EXPERT, L"Уменьшить буфер мыши и клавиатуры (DataQueueSize 20)",
-            L"Очередь событий ввода 20 вместо 100. Теоретически меньше задержка; у мышей с опросом 4000–8000 Гц возможны пропуски движений.");
-        t.risk = RISK_MED; t.reboot = true;
-        t.reg = { RD(HKLM, L"SYSTEM\\CurrentControlSet\\Services\\mouclass\\Parameters", L"MouseDataQueueSize", 20, 100),
-                  RD(HKLM, L"SYSTEM\\CurrentControlSet\\Services\\kbdclass\\Parameters", L"KeyboardDataQueueSize", 20, 100) };
+        Tweak& t = Add(L"exp.queue", CAT_EXPERT, L"Уменьшить буфер мыши (MouseDataQueueSize 50)",
+            L"Очередь событий мыши 50 вместо 100. Эффект на задержку не доказан. Если мышь с опросом 2000–8000 Гц начнёт «прыгать» — откатите. Клавиатура больше не трогается: маленький буфер клавиатуры давал пропуски и ложные нажатия.");
+        t.risk = RISK_HIGH; t.reboot = true;
+        t.reg = { RD(HKLM, L"SYSTEM\\CurrentControlSet\\Services\\mouclass\\Parameters", L"MouseDataQueueSize", 50, 100) };
+        // старые версии ставили KeyboardDataQueueSize = 20 — это вызывало ложные нажатия; возвращаем стандарт
+        static bool kbdFixed = false;
+        if (!kbdFixed) {
+            kbdFixed = true;
+            const std::wstring KQ = L"SYSTEM\\CurrentControlSet\\Services\\kbdclass\\Parameters";
+            DWORD v = 0;
+            if (RegReadDword(HKLM, KQ, L"KeyboardDataQueueSize", v) && v < 50 && RegWriteDword(HKLM, KQ, L"KeyboardDataQueueSize", 100))
+                Log(L"🛠 Буфер клавиатуры возвращён к стандартному (100) — после перезагрузки ложные нажатия пропадут");
+        }
     }
     {
         Tweak& t = Add(L"exp.svchost", CAT_EXPERT, L"Объединить процессы svchost",
@@ -951,7 +960,7 @@ void InitTweaks() {
     // --- ввод
     {
         Tweak& t = Add(L"input.langhotkey", CAT_INPUT, L"Раскладка переключается только Win + Пробел",
-            L"Alt+Shift и Ctrl+Shift больше не сбивают язык посреди игры (в шутерах Shift и Alt нажимаются постоянно). Нужен перезаход в систему.");
+            L"Alt+Shift и Ctrl+Shift больше не сбивают язык посреди игры. ВНИМАНИЕ: язык теперь меняется ТОЛЬКО через Win+Пробел — если привыкли к Alt+Shift, будете печатать не на той раскладке. Нужен перезаход в систему.");
         t.risk = RISK_MED; t.reboot = true;
         const std::wstring T = L"Keyboard Layout\\Toggle";
         t.reg = { RS(HKCU, T, L"Hotkey", L"3", L"1"), RS(HKCU, T, L"Language Hotkey", L"3", L"1"), RS(HKCU, T, L"Layout Hotkey", L"3", L"2") };
@@ -1283,5 +1292,186 @@ void InitTweaks() {
             L"Недокументированный параметр планировщика мультимедиа: служба не переходит в экономный режим между задачами. Популярен в паках, эффект официально не подтверждён.");
         t.risk = RISK_MED; t.reboot = true;
         t.reg = { RDx(HKLM, MM, L"NoLazyMode", 1), RDx(HKLM, MM, L"AlwaysOn", 1) };
+    }
+
+    // ==================================================== пакет 5 (v2.4): ещё больше реальных оптимизаций
+    static const GUID PROCMIN    = { 0x893dee8e, 0x2bef, 0x41e0, { 0x89, 0xc6, 0xb5, 0x5d, 0x09, 0x29, 0x96, 0x4c } };
+    static const GUID AHCILPM    = { 0x0b2d69d7, 0xa2a1, 0x449c, { 0x96, 0x80, 0xf9, 0x1c, 0x70, 0x52, 0x1c, 0x60 } };
+    static const GUID NVMENOPPME = { 0xfc7372b6, 0xab2d, 0x43ee, { 0x87, 0x97, 0x15, 0xe9, 0x84, 0x1f, 0x2c, 0xca } };
+    static const GUID NVMEIDLE   = { 0xd639518a, 0xe56d, 0x4345, { 0x8a, 0xf2, 0xb9, 0xf3, 0x2f, 0xb2, 0x61, 0x09 } };
+    const DWORD DIS5 = SERVICE_DISABLED, MAN5 = SERVICE_DEMAND_START, AUTO5 = SERVICE_AUTO_START;
+
+    // --- производительность
+    {
+        Tweak& t = Add(L"perf.minstate", CAT_PERF, L"Минимальное состояние процессора 100%",
+            L"Процессор не сбрасывает частоту до минимума между кадрами. Меньше «раскачки» частоты и микрофризов в играх. Чуть выше энергопотребление в простое.");
+        t.rec = true; t.desktopOnly = true;
+        t.pow = { { SUB_CPU, PROCMIN, 100, 5 } };
+    }
+    {
+        Tweak& t = Add(L"perf.storagepower", CAT_PERF, L"Отключить энергосбережение SSD/NVMe и SATA",
+            L"Отключает переходы накопителей в режимы сна (AHCI Link Power Management, NVMe APST). Убирает задержку первого обращения к диску при подгрузке уровней. Для ПК.");
+        t.risk = RISK_MED; t.desktopOnly = true;
+        t.pow = { { SUB_DISK, AHCILPM, 0, 3 }, { SUB_DISK, NVMENOPPME, 0, 1 }, { SUB_DISK, NVMEIDLE, 0, 200 } };
+    }
+    {
+        Tweak& t = Add(L"perf.fth", CAT_PERF, L"Отключить Fault Tolerant Heap",
+            L"Windows не замедляет программы, которые когда-то падали (FTH подменяет им менеджер памяти на более медленный). Полезно для игр, которые раньше вылетали.");
+        t.reg = { RD(HKLM, L"SOFTWARE\\Microsoft\\FTH", L"Enabled", 0, 1) };
+    }
+    {
+        Tweak& t = Add(L"perf.maintenance", CAT_PERF, L"Отключить автоматическое обслуживание",
+            L"Windows не запускает дефрагментацию, проверки и сканирование в простое — они не начнутся посреди игры, если вы отошли на минуту. Обслуживание можно запускать вручную.");
+        t.risk = RISK_MED;
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\Maintenance", L"MaintenanceDisabled", 1) };
+    }
+    {
+        Tweak& t = Add(L"perf.autoend", CAT_PERF, L"Автоматически закрывать зависшие программы",
+            L"При выключении Windows не показывает экран «Эти программы мешают завершению работы», а закрывает их сама.");
+        t.risk = RISK_MED;
+        t.reg = { RS(HKCU, DESK, L"AutoEndTasks", L"1", L"0") };
+    }
+
+    // --- сеть
+    {
+        Tweak& t = Add(L"net.smbthrottle", CAT_NET, L"Без ограничения скорости сетевых папок",
+            L"Отключает искусственное ограничение пропускной способности SMB-клиента. Быстрее копирование с NAS и других ПК по сети.");
+        t.reg = { RDx(HKLM, L"SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters", L"DisableBandwidthThrottling", 1) };
+    }
+    {
+        Tweak& t = Add(L"net.ipv4pref", CAT_NET, L"Предпочитать IPv4 вместо IPv6",
+            L"Официальный способ Microsoft: IPv6 остаётся включённым, но соединения сначала идут по IPv4. Помогает, если у провайдера кривой IPv6 и в играх или лаунчерах долгое подключение.");
+        t.risk = RISK_MED; t.reboot = true;
+        t.reg = { RDx(HKLM, L"SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters", L"DisabledComponents", 0x20) };
+    }
+    Nic(L"net.arpoffload", L"Отключить ARP/NS Offload в режиме сна",
+        L"Сетевая карта не отвечает на запросы сама, пока ПК спит. Убирает случайные пробуждения и редкие глюки драйвера после сна.",
+        { L"*PMARPOffload", L"*PMNSOffload", L"*PMWiFiRekeyOffload", L"*DeviceSleepOnDisconnect" }, RISK_SAFE);
+
+    // --- память
+    {
+        Tweak& t = Add(L"mem.mmagent", CAT_MEM, L"Отключить сжатие памяти (для 16 ГБ+)",
+            L"Windows не тратит процессор на сжатие страниц ОЗУ и поиск одинаковых страниц. Имеет смысл при 16 ГБ памяти и больше; при 8 ГБ лучше не трогать.");
+        t.risk = RISK_MED; t.reboot = true;
+        t.check = [] {
+            std::wstring o;
+            RunHidden(L"powershell.exe -NoProfile -Command \"$m=Get-MMAgent; if(-not $m.MemoryCompression -and -not $m.PageCombining){'OFF'}else{'ON'}\"", &o, 30000);
+            return o.find(L"OFF") != std::wstring::npos;
+        };
+        t.apply = [] { RunHidden(L"powershell.exe -NoProfile -Command \"Disable-MMAgent -MemoryCompression; Disable-MMAgent -PageCombining\"", nullptr, 60000); };
+        t.revert = [] { RunHidden(L"powershell.exe -NoProfile -Command \"Enable-MMAgent -MemoryCompression; Enable-MMAgent -PageCombining\"", nullptr, 60000); };
+    }
+
+    // --- интерфейс
+    {
+        Tweak& t = Add(L"ui.hover", CAT_UI, L"Мгновенные подсказки и превью окон",
+            L"Подсказки и миниатюры окон на панели задач появляются сразу, без задержки 0.4 с.");
+        t.rec = true;
+        t.reg = { RS(HKCU, L"Control Panel\\Mouse", L"MouseHoverTime", L"10", L"400"), RDx(HKCU, ADV, L"ExtendedUIHoverTime", 10) };
+    }
+    {
+        Tweak& t = Add(L"ui.lowdisk", CAT_UI, L"Отключить предупреждения о нехватке места",
+            L"Проводник не проверяет постоянно свободное место и не показывает всплывающие предупреждения.");
+        t.reg = { RDx(HKCU, L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", L"NoLowDiskSpaceChecks", 1) };
+    }
+    {
+        Tweak& t = Add(L"ui.logonblur", CAT_UI, L"Без размытия на экране входа",
+            L"Фон экрана входа не размывается — вход в систему отрисовывается чуть быстрее, особенно на слабой графике.");
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows\\System", L"DisableAcrylicBackgroundOnLogon", 1) };
+    }
+    {
+        Tweak& t = Add(L"ui.startsound", CAT_UI, L"Отключить звук запуска Windows", L"Без мелодии при входе в систему.");
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication\\LogonUI\\BootAnimation", L"DisableStartupSound", 1) };
+    }
+    {
+        Tweak& t = Add(L"ui.hidden", CAT_UI, L"Показывать скрытые файлы",
+            L"Проводник показывает скрытые папки вроде AppData — удобно для конфигов игр и ручной чистки.");
+        t.reg = { RD(HKCU, ADV, L"Hidden", 1, 2) };
+    }
+    {
+        Tweak& t = Add(L"ui.compact", CAT_UI, L"Компактный вид проводника",
+            L"Меньше отступов между файлами в проводнике Windows 11 — больше файлов на экране.");
+        t.reg = { RDx(HKCU, ADV, L"UseCompactMode", 1) };
+    }
+
+    // --- конфиденциальность
+    {
+        Tweak& t = Add(L"priv.cloudsearch", CAT_PRIVACY, L"Отключить облачный поиск",
+            L"Поиск Windows не ищет в OneDrive, Outlook и учётной записи Microsoft — только на этом ПК. Быстрее и без отправки запросов.");
+        t.rec = true;
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search", L"AllowCloudSearch", 0) };
+    }
+    {
+        Tweak& t = Add(L"priv.devtelemetry", CAT_PRIVACY, L"Телеметрия PowerShell, .NET и Visual Studio",
+            L"Переменные POWERSHELL_TELEMETRY_OPTOUT и DOTNET_CLI_TELEMETRY_OPTOUT, отказ от программы улучшения Visual Studio.");
+        t.rec = true;
+        const std::wstring ENV = L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
+        t.reg = { RSx(HKLM, ENV, L"POWERSHELL_TELEMETRY_OPTOUT", L"1"), RSx(HKLM, ENV, L"DOTNET_CLI_TELEMETRY_OPTOUT", L"1"),
+                  RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\VisualStudio\\SQM", L"OptIn", 0) };
+    }
+    {
+        Tweak& t = Add(L"priv.browsers", CAT_PRIVACY, L"Телеметрия Chrome и Firefox",
+            L"Отключает отправку статистики через политики. Chrome начнёт писать «Управляется вашей организацией» — это нормально.");
+        t.risk = RISK_MED;
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Google\\Chrome", L"MetricsReportingEnabled", 0),
+                  RDx(HKLM, L"SOFTWARE\\Policies\\Mozilla\\Firefox", L"DisableTelemetry", 1),
+                  RDx(HKLM, L"SOFTWARE\\Policies\\Mozilla\\Firefox", L"DisableDefaultBrowserAgent", 1) };
+    }
+    {
+        Tweak& t = Add(L"priv.kms", CAT_PRIVACY, L"Без онлайн-проверки лицензии KMS",
+            L"Клиент защиты ПО не отправляет данные активации в Microsoft при каждой проверке.");
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows NT\\CurrentVersion\\Software Protection Platform", L"NoGenTicket", 1) };
+    }
+    {
+        Tweak& t = Add(L"priv.messaging", CAT_PRIVACY, L"Не синхронизировать SMS в облако",
+            L"Сообщения из «Связи с телефоном» не копируются в облако Microsoft.");
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows\\Messaging", L"AllowMessageSync", 0) };
+    }
+    {
+        Tweak& t = Add(L"priv.handwriting", CAT_PRIVACY, L"Не отправлять данные рукописного ввода",
+            L"Образцы почерка и ошибки распознавания не уходят в Microsoft.");
+        t.rec = true;
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows\\HandwritingErrorReports", L"PreventHandwritingErrorReports", 1),
+                  RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows\\TabletPC", L"PreventHandwritingDataSharing", 1) };
+    }
+    {
+        Tweak& t = Add(L"priv.findmy", CAT_PRIVACY, L"Отключить «Поиск устройства»",
+            L"ПК не сообщает своё местоположение в учётную запись Microsoft. Если ноутбук украдут — найти его через account.microsoft.com не получится.");
+        t.risk = RISK_MED;
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\FindMyDevice", L"AllowFindMyDevice", 0) };
+    }
+
+    // --- службы
+    S(L"svc.ndu", L"Монитор использования сети (Ndu)",
+      L"Драйвер учёта трафика по приложениям. Известен утечками памяти «невыгружаемого пула». После отключения в диспетчере задач не будет истории трафика приложений.",
+      { { L"Ndu", DIS5, AUTO5, false } }, false, RISK_MED);
+    S(L"svc.csc", L"Автономные файлы", L"Офлайн-копии сетевых папок для корпоративных сетей. Дома не используется.",
+      { { L"CscService", DIS5, MAN5, false } }, true, RISK_SAFE);
+    S(L"svc.wallet", L"Служба кошелька", L"Устаревший «Кошелёк» Windows для платёжных карт. Ничем не используется.",
+      { { L"WalletService", DIS5, MAN5, false } }, true, RISK_SAFE);
+    S(L"svc.mr", L"Смешанная реальность (Windows MR)", L"Службы Windows Mixed Reality. Не нужны, если нет шлема WMR (SteamVR с Quest или Index от них не зависит).",
+      { { L"spectrum", DIS5, MAN5, false }, { L"perceptionsimulation", DIS5, MAN5, false }, { L"MixedRealityOpenXRSvc", DIS5, MAN5, false } }, true, RISK_SAFE);
+    S(L"svc.alljoyn", L"Маршрутизатор AllJoyn", L"Протокол «умного дома» от Microsoft, практически не используется.",
+      { { L"AJRouter", DIS5, MAN5, false } }, true, RISK_SAFE);
+    S(L"svc.kiosk", L"Служба режима киоска", L"Нужна только для режима «назначенный доступ» на общественных терминалах.",
+      { { L"AssignedAccessManagerSvc", DIS5, MAN5, false } }, true, RISK_SAFE);
+    S(L"svc.wcn", L"Windows Connect Now", L"Настройка Wi-Fi через кнопку WPS. Не нужна, если подключаетесь по паролю.",
+      { { L"wcncsvc", DIS5, MAN5, false } }, false, RISK_SAFE);
+    S(L"svc.wer", L"Служба отчётов об ошибках", L"Сбор и отправка отчётов о вылетах программ в Microsoft. Вылетевшие программы будут просто закрываться без окна «Поиск решения».",
+      { { L"WerSvc", DIS5, MAN5, false } }, false, RISK_MED);
+
+    // --- экспериментальные
+    {
+        Tweak& t = Add(L"exp.distributetimers", CAT_EXPERT, L"Распределять таймеры по ядрам (DistributeTimers)",
+            L"Ядро разносит срабатывание таймеров по разным процессорам, а не держит их на нулевом. Встречается в паках Xilly/Melody; эффект зависит от системы.");
+        t.risk = RISK_MED; t.reboot = true;
+        t.reg = { RDx(HKLM, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel", L"DistributeTimers", 1) };
+    }
+    {
+        Tweak& t = Add(L"exp.coalescing", CAT_EXPERT, L"Без объединения таймеров (CoalescingTimerInterval)",
+            L"Windows не «склеивает» срабатывания таймеров ради экономии энергии. Теоретически ровнее тайминги, на практике разница обычно в пределах погрешности.");
+        t.risk = RISK_MED; t.reboot = true;
+        t.reg = { RDx(HKLM, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power", L"CoalescingTimerInterval", 0),
+                  RDx(HKLM, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel", L"CoalescingTimerInterval", 0) };
     }
 }

@@ -68,6 +68,7 @@ static std::mutex g_busyMx;
 static std::wstring g_busyText;
 static int g_pendingTweak = -1;
 static std::vector<StartupItem> g_startup;
+static std::wstring g_search;   // строка поиска (магазин, инструменты)
 
 static void SetBusyText(const std::wstring& s) { std::lock_guard<std::mutex> lk(g_busyMx); g_busyText = s; if (g_hwnd) PostMessageW(g_hwnd, WM_APP_REDRAW, 0, 0); }
 static std::wstring BusyText() { std::lock_guard<std::mutex> lk(g_busyMx); return g_busyText; }
@@ -247,7 +248,7 @@ static void NavItem(int page, const wchar_t* icon, const std::wstring& label, fl
     uint64_t id = Id(L"nav", page);
     bool sel = g_page == page;
     if (sel) g_navSelY = y;
-    if (Clickable(id, r)) g_page = page;
+    if (Clickable(id, r)) { if (g_page != page) g_search.clear(); g_page = page; }
     float h = std::min(HoverAnim(id, r), 1.f);
     float s = Anim(id, sel ? 1.f : 0.f, 16.f);
     if (h * (1 - s) > 0.01f) Fill(r, Mix(C(SIDE), C(CARD2), 0.7f * h * (1 - s)), 9);
@@ -654,7 +655,7 @@ static void DrawToasts() {
 }
 
 // ============================================================ магазин программ (winget)
-static std::wstring g_search;
+// g_search объявлен выше
 static bool g_searchFocus = false;
 static R g_searchRect{};
 static int g_storeFilter = -1;   // -1 все, -2 выбранные, -3 установленные, -4 обновления, 0.. — группа
@@ -731,7 +732,7 @@ static void SearchBox(R r, const wchar_t* placeholder) {
         float hv = std::min(HoverAnim(id, cr), 1.f);
         if (hv > 0.01f) Fill(cr, C(CARD2, hv), 13);
         Text(L"\xE711", cr, 10, Mix(C(MUTED), C(TEXT), hv), 400, AL_CENTER, true, false, F_ICON);
-        if (c) { g_search.clear(); g_searchFocus = true; ResetScroll(Id(L"scroll", P_INSTALL)); }
+        if (c) { g_search.clear(); g_searchFocus = true; ResetScroll(Id(L"scroll", g_page)); }
     } else if (!g_searchFocus)
         Text(L"Ctrl + F", Rc(r.right - 100, r.top, 84, h), 11.5f, C(DIM), 600, AL_RIGHT, true);
 }
@@ -1104,72 +1105,386 @@ static void PageTheme() {
 }
 
 // ============================================================ инструменты
-struct ToolDef { const wchar_t* icon; const wchar_t* title; const wchar_t* desc; const wchar_t* btn; int action; };
-static const ToolDef TOOLS[] = {
-    { L"\xE81C", L"Точка восстановления", L"Снимок системы, к которому можно вернуться через «Восстановление системы».", L"Создать", 0 },
-    { L"\xE90F", L"Проверка системных файлов", L"SFC находит и чинит повреждённые файлы Windows. 5–15 минут.", L"Запустить", 1 },
-    { L"\xE895", L"Восстановление образа Windows", L"DISM RestoreHealth чинит хранилище компонентов, если SFC не помог.", L"Запустить", 2 },
-    { L"\xE74D", L"Очистка папки WinSxS", L"Удаляет старые версии системных компонентов после обновлений.", L"Запустить", 3 },
-    { L"\xEDA2", L"Оптимизация дисков", L"TRIM для SSD и дефрагментация HDD на всех дисках.", L"Запустить", 4 },
-    { L"\xE774", L"Сброс сети", L"Сброс Winsock и TCP/IP — помогает при проблемах с интернетом. Нужна перезагрузка.", L"Сбросить", 5 },
-    { L"\xE8B7", L"Перезапуск проводника", L"Применяет настройки интерфейса без перезахода в систему.", L"Перезапустить", 6 },
-    { L"\xE7A7", L"Откатить все твики", L"Вернуть все изменения программы к исходным значениям.", L"Откатить", 7 },
+enum ToolKind { TK_BTN, TK_TOGGLE, TK_DANGER };
+enum ToolAct {
+    TA_RESTORE, TA_SFC, TA_DISM, TA_WINSXS, TA_DEFRAG, TA_NETRESET, TA_EXPLORER, TA_REVERTALL,
+    TA_GAMEPREP, TA_RAM, TA_AUTORAM, TA_TIMER, TA_KILLBG, TA_GPU, TA_AUDIO,
+    TA_FLUSH, TA_WIFIPW, TA_WIFIREP, TA_FIREWALL, TA_HOSTS,
+    TA_CHKDSK, TA_ICONS, TA_WSRESET, TA_WUREPAIR, TA_MEMTEST, TA_PROBLEMDEV, TA_FONTCACHE,
+    TA_BATTERY, TA_ENERGY, TA_BIOS, TA_ADVBOOT,
+    TA_SYSREPORT, TA_APPLIST, TA_DRVBACKUP, TA_GODMODE, TA_SHORTCUT, TA_ACTIVATION, TA_RELIAB, TA_CLIPBOARD, TA_INPUTRESET,
 };
+struct ToolDef { int sec; const wchar_t* icon; const wchar_t* title; const wchar_t* desc; const wchar_t* btn; int action; int kind; const wchar_t* keys; };
+static const wchar_t* TOOL_SECS[] = { L"БЫСТРЫЕ ДЕЙСТВИЯ", L"ПАМЯТЬ И ОТКЛИК", L"СЕТЬ", L"ОБСЛУЖИВАНИЕ И РЕМОНТ", L"ПИТАНИЕ И ЗАПУСК", L"ОТЧЁТЫ, БЭКАП И ЯРЛЫКИ", L"ОТКАТ" };
+enum { TS_QUICK, TS_MEM, TS_NET, TS_REPAIR, TS_POWER, TS_REPORT, TS_REVERT, TS_COUNT };
+static const ToolDef TOOLS[] = {
+    { TS_QUICK, L"\xE7FC", L"Подготовить ПК к игре", L"Закрыть фоновые программы, очистить ОЗУ и DNS-кэш, включить таймер 0.5 мс — в один клик.", L"Подготовить", TA_GAMEPREP, TK_BTN, L"игра буст fps перед" },
+    { TS_QUICK, L"\xE81C", L"Точка восстановления", L"Снимок системы, к которому можно вернуться через «Восстановление системы».", L"Создать", TA_RESTORE, TK_BTN, L"бэкап" },
+    { TS_QUICK, L"\xE8B7", L"Перезапуск проводника", L"Применяет настройки интерфейса без перезахода в систему.", L"Перезапустить", TA_EXPLORER, TK_BTN, L"explorer панель задач" },
+    { TS_QUICK, L"\xE7F4", L"Перезапуск видеодрайвера", L"Win+Ctrl+Shift+B: экран мигнёт. Лечит зависания картинки и артефакты без перезагрузки.", L"Перезапустить", TA_GPU, TK_BTN, L"gpu видеокарта nvidia amd экран" },
+    { TS_QUICK, L"\xE767", L"Перезапуск звука", L"Перезапускает аудиослужбы — помогает, если пропал звук, хрипит или отстаёт.", L"Перезапустить", TA_AUDIO, TK_BTN, L"аудио звук audio наушники" },
+    { TS_QUICK, L"\xE77F", L"Очистить буфер обмена", L"Удаляет скопированный текст и картинки из буфера обмена.", L"Очистить", TA_CLIPBOARD, TK_BTN, L"clipboard копировать" },
+
+    { TS_MEM, L"\xE964", L"Очистка ОЗУ", L"Сбрасывает «ожидающий» кэш памяти (как ISLC). Убирает микрофризы при нехватке RAM.", L"Очистить", TA_RAM, TK_BTN, L"ram память standby islc фризы" },
+    { TS_MEM, L"\xE9F5", L"Авто-очистка ОЗУ", L"Пока программа открыта: если свободно < 1 ГБ, кэш чистится сам (проверка раз в 30 с).", L"", TA_AUTORAM, TK_TOGGLE, L"ram память islc авто" },
+    { TS_MEM, L"\xE916", L"Таймер 0.5 мс", L"Держит точное разрешение системного таймера, пока программа открыта. Ровнее кадры и ввод.", L"", TA_TIMER, TK_TOGGLE, L"timer resolution задержка latency" },
+    { TS_MEM, L"\xE711", L"Закрыть фоновые программы", L"OneDrive, Teams, виджеты, Game Bar, апдейтеры Adobe/Google и т.п. Покажет список перед закрытием.", L"Закрыть", TA_KILLBG, TK_BTN, L"фон процессы kill" },
+
+    { TS_NET, L"\xE895", L"Сброс DNS и обновление IP", L"Очищает DNS- и ARP-кэш, заново получает IP-адрес. Интернет пропадёт на пару секунд.", L"Запустить", TA_FLUSH, TK_BTN, L"dns ip ipconfig flushdns" },
+    { TS_NET, L"\xE8D7", L"Пароли Wi-Fi", L"Показывает пароли всех сохранённых сетей Wi-Fi на этом ПК (в Блокноте).", L"Показать", TA_WIFIPW, TK_BTN, L"wifi пароль сеть wlan" },
+    { TS_NET, L"\xE701", L"Отчёт о Wi-Fi", L"HTML-отчёт Windows: обрывы связи, ошибки драйвера, качество сигнала за 3 дня.", L"Создать", TA_WIFIREP, TK_BTN, L"wifi wlan отчёт обрывы" },
+    { TS_NET, L"\xE774", L"Сброс сети", L"Сброс Winsock и TCP/IP — помогает при проблемах с интернетом. Нужна перезагрузка.", L"Сбросить", TA_NETRESET, TK_BTN, L"winsock tcp интернет" },
+    { TS_NET, L"\xE83D", L"Сброс брандмауэра", L"Возвращает правила брандмауэра Windows к стандартным. Лечит «игра не подключается».", L"Сбросить", TA_FIREWALL, TK_BTN, L"firewall фаервол брандмауэр" },
+    { TS_NET, L"\xE70F", L"Файл hosts", L"Открывает файл hosts в Блокноте (блокировки сайтов, ручные адреса).", L"Открыть", TA_HOSTS, TK_BTN, L"hosts блокировка" },
+
+    { TS_REPAIR, L"\xE765", L"Сброс настроек клавиатуры и мыши", L"Ложные или двойные нажатия, залипание, не меняется язык? Возвращает стандартные настройки ввода Windows.", L"Сбросить", TA_INPUTRESET, TK_BTN, L"клавиатура мышь залипание ложные нажатия раскладка язык alt shift input" },
+    { TS_REPAIR, L"\xE90F", L"Проверка системных файлов", L"SFC находит и чинит повреждённые файлы Windows. 5–15 минут.", L"Запустить", TA_SFC, TK_BTN, L"sfc scannow ремонт" },
+    { TS_REPAIR, L"\xE895", L"Восстановление образа Windows", L"DISM RestoreHealth чинит хранилище компонентов, если SFC не помог.", L"Запустить", TA_DISM, TK_BTN, L"dism ремонт" },
+    { TS_REPAIR, L"\xE74D", L"Очистка папки WinSxS", L"Удаляет старые версии системных компонентов после обновлений.", L"Запустить", TA_WINSXS, TK_BTN, L"winsxs dism место" },
+    { TS_REPAIR, L"\xEDA2", L"Оптимизация дисков", L"TRIM для SSD и дефрагментация HDD на всех дисках.", L"Запустить", TA_DEFRAG, TK_BTN, L"trim ssd hdd дефрагментация" },
+    { TS_REPAIR, L"\xE9F9", L"Проверка диска", L"CHKDSK /scan ищет ошибки файловой системы на диске C: без перезагрузки.", L"Запустить", TA_CHKDSK, TK_BTN, L"chkdsk диск ошибки" },
+    { TS_REPAIR, L"\xE8B9", L"Пересоздать кэш значков", L"Чинит пустые, чёрные или чужие иконки на рабочем столе и в проводнике.", L"Пересоздать", TA_ICONS, TK_BTN, L"иконки значки icon cache" },
+    { TS_REPAIR, L"\xE8C1", L"Пересоздать кэш шрифтов", L"Лечит «кракозябры» и пропавшие шрифты. Перезапускает службу кэша шрифтов.", L"Пересоздать", TA_FONTCACHE, TK_BTN, L"шрифты font" },
+    { TS_REPAIR, L"\xE719", L"Сброс Microsoft Store", L"WSReset — чинит зависшие загрузки и ошибки магазина.", L"Сбросить", TA_WSRESET, TK_BTN, L"store магазин wsreset" },
+    { TS_REPAIR, L"\xE777", L"Починить Windows Update", L"Сбрасывает службы и кэш обновлений (SoftwareDistribution, catroot2).", L"Починить", TA_WUREPAIR, TK_BTN, L"обновления update ошибка" },
+    { TS_REPAIR, L"\xE950", L"Проверка памяти", L"Средство проверки ОЗУ Windows. Запустится после перезагрузки.", L"Открыть", TA_MEMTEST, TK_BTN, L"ram mdsched bsod синий экран" },
+    { TS_REPAIR, L"\xE7BA", L"Устройства с ошибками", L"Список устройств, у которых в диспетчере есть проблема или нет драйвера.", L"Показать", TA_PROBLEMDEV, TK_BTN, L"драйвер устройство pnputil" },
+    { TS_REPAIR, L"\xE9D9", L"Монитор стабильности", L"История сбоев, вылетов программ и BSOD по дням.", L"Открыть", TA_RELIAB, TK_BTN, L"вылеты сбои bsod reliability" },
+
+    { TS_POWER, L"\xE83F", L"Отчёт о батарее", L"Износ батареи ноутбука: заводская и текущая ёмкость, история заряда.", L"Создать", TA_BATTERY, TK_BTN, L"батарея ноутбук battery износ" },
+    { TS_POWER, L"\xE945", L"Диагностика энергопотребления", L"powercfg /energy: 60 секунд анализа, что мешает сну и экономии энергии.", L"Запустить", TA_ENERGY, TK_BTN, L"energy сон питание" },
+    { TS_POWER, L"\xE7F8", L"Перезагрузка в BIOS / UEFI", L"Сразу перезагружает ПК в настройки UEFI (XMP, Resizable BAR и т.д.).", L"Перезагрузить", TA_BIOS, TK_BTN, L"bios uefi xmp" },
+    { TS_POWER, L"\xE777", L"Особые варианты загрузки", L"Перезагрузка в меню восстановления: безопасный режим, откат, командная строка.", L"Перезагрузить", TA_ADVBOOT, TK_BTN, L"безопасный режим safe mode восстановление" },
+
+    { TS_REPORT, L"\xE9F9", L"Отчёт о системе", L"Железо, твики, игры, советы и драйверы — в один файл на рабочем столе.", L"Создать", TA_SYSREPORT, TK_BTN, L"отчёт характеристики" },
+    { TS_REPORT, L"\xE71D", L"Список программ", L"Все установленные программы с версиями — в файл на рабочем столе.", L"Сохранить", TA_APPLIST, TK_BTN, L"программы список приложения" },
+    { TS_REPORT, L"\xE8F1", L"Бэкап драйверов", L"Копирует все сторонние драйверы в папку на рабочем столе — пригодится после переустановки.", L"Сохранить", TA_DRVBACKUP, TK_BTN, L"драйверы backup dism" },
+    { TS_REPORT, L"\xE713", L"Ярлык «Все настройки»", L"Создаёт на рабочем столе папку GodMode со всеми настройками Windows в одном списке.", L"Создать", TA_GODMODE, TK_BTN, L"godmode настройки" },
+    { TS_REPORT, L"\xE71B", L"Ярлык FullOptimizer", L"Ярлык программы на рабочем столе.", L"Создать", TA_SHORTCUT, TK_BTN, L"ярлык shortcut" },
+    { TS_REPORT, L"\xE8D7", L"Проверка активации", L"Показывает, активирована ли Windows и до какого числа.", L"Проверить", TA_ACTIVATION, TK_BTN, L"активация лицензия slmgr" },
+
+    { TS_REVERT, L"\xE7A7", L"Откатить все твики", L"Вернуть все изменения программы к исходным значениям.", L"Откатить", TA_REVERTALL, TK_DANGER, L"откат вернуть" },
+};
+static const int TOOL_N = (int)(sizeof TOOLS / sizeof TOOLS[0]);
+
+static void SaveToolOpt(const wchar_t* name, bool on) { RegWriteDword(HKEY_CURRENT_USER, L"Software\\PCOptimizer", name, on ? 1 : 0); }
+static bool LoadToolOpt(const wchar_t* name) { DWORD v = 0; RegReadDword(HKEY_CURRENT_USER, L"Software\\PCOptimizer", name, v); return v != 0; }
+static void ApplySavedToolOpts() {
+    if (LoadToolOpt(L"AutoRam")) SetAutoRam(true);
+    if (LoadToolOpt(L"TimerRes")) SetTimerResHold(true);
+}
+static bool ToolOn(int a) { return a == TA_AUTORAM ? AutoRamEnabled() : a == TA_TIMER ? TimerResHeld() : false; }
+
+static void OpenWhenReady(const std::wstring& path, const std::wstring& what) {
+    if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) { Log(L"✗ Не удалось создать: " + what); return; }
+    Log(L"✔ " + what + L": " + path);
+    OpenTarget(path);
+}
+
 static void RunTool(int a) {
     switch (a) {
-    case 0: StartTask(L"Создаю точку восстановления…", [] { CreateRestorePoint(); }); break;
-    case 1: RunConsole(L"sfc /scannow"); Log(L"Запущена проверка SFC в отдельном окне"); break;
-    case 2: RunConsole(L"DISM /Online /Cleanup-Image /RestoreHealth"); Log(L"Запущен DISM RestoreHealth в отдельном окне"); break;
-    case 3: RunConsole(L"DISM /Online /Cleanup-Image /StartComponentCleanup"); Log(L"Запущена очистка WinSxS в отдельном окне"); break;
-    case 4: RunConsole(L"defrag /C /O /U /V"); Log(L"Запущена оптимизация дисков в отдельном окне"); break;
-    case 5: Confirm(L"Сбросить сетевые настройки?", L"Будут сброшены Winsock и TCP/IP. Статические IP-адреса и настройки VPN-адаптеров могут потребовать повторной настройки. После сброса нужна перезагрузка.",
+    case TA_RESTORE: StartTask(L"Создаю точку восстановления…", [] { CreateRestorePoint(); }); break;
+    case TA_INPUTRESET: Confirm(L"Сбросить настройки ввода?", L"Повтор клавиш, буфер клавиатуры и мыши, залипание и фильтрация клавиш, переключение языка (снова Alt+Shift) и приоритет csrss вернутся к стандартным значениям Windows. Скорость мыши и акселерация не меняются. Нужна перезагрузка.", L"Сбросить", [] {
+            StartTask(L"Сбрасываю настройки ввода…", [] { int n = ResetInputDefaults(); RefreshTweakStates(); Log(Fmt(L"✔ Настройки ввода сброшены (%d параметров). Перезагрузите ПК.", n)); g_needReboot = true; });
+        }); break;
+    case TA_SFC: RunConsole(L"sfc /scannow"); Log(L"Запущена проверка SFC в отдельном окне"); break;
+    case TA_DISM: RunConsole(L"DISM /Online /Cleanup-Image /RestoreHealth"); Log(L"Запущен DISM RestoreHealth в отдельном окне"); break;
+    case TA_WINSXS: RunConsole(L"DISM /Online /Cleanup-Image /StartComponentCleanup"); Log(L"Запущена очистка WinSxS в отдельном окне"); break;
+    case TA_DEFRAG: RunConsole(L"defrag /C /O /U /V"); Log(L"Запущена оптимизация дисков в отдельном окне"); break;
+    case TA_NETRESET: Confirm(L"Сбросить сетевые настройки?", L"Будут сброшены Winsock и TCP/IP. Статические IP-адреса и настройки VPN-адаптеров могут потребовать повторной настройки. После сброса нужна перезагрузка.",
                     L"Сбросить", [] { RunConsole(L"netsh winsock reset & netsh int ip reset & ipconfig /flushdns & echo. & echo Готово. Перезагрузите компьютер."); g_needReboot = true; }, true); break;
-    case 6: DoRestartExplorer(); break;
-    case 7: Confirm(L"Откатить все изменения?", L"Все твики, применённые этой программой, вернутся к исходным значениям.", L"Откатить", [] {
+    case TA_EXPLORER: DoRestartExplorer(); break;
+    case TA_REVERTALL: Confirm(L"Откатить все изменения?", L"Все твики, применённые этой программой, вернутся к исходным значениям.", L"Откатить", [] {
                 StartTask(L"Откат всех изменений…", [] { int n = RevertAllTweaks(); Log(Fmt(L"✔ Откат завершён: возвращено твиков — %d", n)); g_needReboot = true; });
             }, true); break;
+    case TA_GAMEPREP:
+        StartTask(L"Готовлю ПК к игре…", [] {
+            g_progTot = 4;
+            SetBusyText(L"Закрываю фоновые программы…"); int k = KillBackgroundApps(); g_progCur++;
+            SetBusyText(L"Очищаю ОЗУ…"); std::wstring m; uint64_t fr = PurgeStandbyMemory(false, m); g_progCur++;
+            SetBusyText(L"Сбрасываю DNS-кэш…"); RunHidden(L"ipconfig.exe /flushdns"); g_progCur++;
+            SetBusyText(L"Таймер 0.5 мс…"); bool t = SetTimerResHold(true); g_progCur++;
+            Log(Fmt(L"🎮 ПК готов к игре: закрыто программ — %d, освобождено ОЗУ — %s, таймер — %s", k, FormatSize(fr).c_str(), t ? L"0.5 мс" : L"не удалось"));
+        }); break;
+    case TA_RAM:
+        StartTask(L"Очищаю ОЗУ…", [] {
+            std::wstring m; uint64_t fr = PurgeStandbyMemory(false, m);
+            if (!m.empty()) Log(L"✗ Очистка ОЗУ: " + m); else Log(L"🧠 ОЗУ очищена: освобождено " + FormatSize(fr));
+        }); break;
+    case TA_AUTORAM: { bool on = !AutoRamEnabled(); SetAutoRam(on); SaveToolOpt(L"AutoRam", on); Log(on ? L"Авто-очистка ОЗУ включена" : L"Авто-очистка ОЗУ выключена"); ShowToast(on ? L"Авто-очистка ОЗУ включена" : L"Авто-очистка ОЗУ выключена", 1); break; }
+    case TA_TIMER: {
+        bool on = !TimerResHeld();
+        if (SetTimerResHold(on)) { SaveToolOpt(L"TimerRes", on); Log(Fmt(L"Таймер: %.2f мс", TimerResCurrentMs())); ShowToast(on ? L"Таймер 0.5 мс включён" : L"Таймер возвращён Windows", 1); }
+        else ShowToast(L"Не удалось изменить таймер", 2);
+        break;
+    }
+    case TA_KILLBG: {
+        auto names = RunningBackgroundApps();
+        if (names.empty()) { ShowToast(L"Фоновых программ из списка не запущено", 1); break; }
+        std::wstring list; for (auto& n : names) list += (list.empty() ? L"" : L", ") + n;
+        Confirm(L"Закрыть фоновые программы?", L"Будут закрыты: " + list + L". Несохранённые данные в них пропадут. Программы запустятся снова при следующем входе.", L"Закрыть", [] {
+            int k = KillBackgroundApps(); Log(Fmt(L"✔ Закрыто фоновых процессов: %d", k)); ShowToast(Fmt(L"Закрыто процессов: %d", k));
+        }); break;
+    }
+    case TA_GPU: RestartGpuDriver(); Log(L"↻ Перезапуск видеодрайвера (Win+Ctrl+Shift+B)"); break;
+    case TA_AUDIO: StartTask(L"Перезапускаю звук…", [] { bool ok = RestartAudio(); Log(ok ? L"✔ Аудиослужбы перезапущены" : L"✗ Не удалось перезапустить аудиослужбы"); }); break;
+    case TA_CLIPBOARD: if (OpenClipboard(g_hwnd)) { EmptyClipboard(); CloseClipboard(); ShowToast(L"Буфер обмена очищен"); Log(L"Буфер обмена очищен"); } break;
+
+    case TA_FLUSH: RunConsole(L"ipconfig /flushdns & arp -d * & nbtstat -R & ipconfig /release & ipconfig /renew & echo. & echo Готово."); Log(L"Сброс DNS и обновление IP в отдельном окне"); break;
+    case TA_WIFIPW: StartTask(L"Читаю сохранённые сети Wi-Fi…", [] {
+            int n = 0; std::wstring p = ExportWifiPasswords(n);
+            if (p.empty()) Log(L"Сохранённых сетей Wi-Fi нет (или на ПК нет Wi-Fi адаптера)");
+            else { Log(Fmt(L"✔ Найдено сетей Wi-Fi: %d", n)); OpenTarget(L"notepad.exe", L"\"" + p + L"\""); }
+        }); break;
+    case TA_WIFIREP: StartTask(L"Создаю отчёт о Wi-Fi…", [] {
+            RunHidden(L"netsh.exe wlan show wlanreport", nullptr, 120000);
+            OpenWhenReady(ExpandEnv(L"%ProgramData%\\Microsoft\\Windows\\WlanReport\\wlan-report-latest.html"), L"Отчёт о Wi-Fi");
+        }); break;
+    case TA_FIREWALL: Confirm(L"Сбросить брандмауэр?", L"Все свои правила брандмауэра (разрешения для игр и программ) удалятся, Windows спросит разрешение заново при первом запуске.", L"Сбросить", [] {
+            StartTask(L"Сброс брандмауэра…", [] { DWORD c = RunHidden(L"netsh.exe advfirewall reset"); Log(c == 0 ? L"✔ Брандмауэр сброшен к стандартным правилам" : L"✗ Не удалось сбросить брандмауэр"); });
+        }, true); break;
+    case TA_HOSTS: OpenTarget(L"notepad.exe", ExpandEnv(L"%WINDIR%\\System32\\drivers\\etc\\hosts")); break;
+
+    case TA_CHKDSK: RunConsole(L"chkdsk %SystemDrive% /scan"); Log(L"Запущена проверка диска в отдельном окне"); break;
+    case TA_ICONS: StartTask(L"Пересоздаю кэш значков…", [] { RebuildIconCache(); Log(L"✔ Кэш значков пересоздан"); }); break;
+    case TA_FONTCACHE: StartTask(L"Пересоздаю кэш шрифтов…", [] {
+            RunHidden(L"cmd.exe /c net stop FontCache /y & del /f /q \"%WINDIR%\\ServiceProfiles\\LocalService\\AppData\\Local\\FontCache\\*\" & del /f /q \"%WINDIR%\\System32\\FNTCACHE.DAT\" & net start FontCache", nullptr, 60000);
+            Log(L"✔ Кэш шрифтов пересоздан — полностью применится после перезагрузки"); g_needReboot = true;
+        }); break;
+    case TA_WSRESET: OpenTarget(L"wsreset.exe"); Log(L"Запущен сброс Microsoft Store"); break;
+    case TA_WUREPAIR: Confirm(L"Починить Windows Update?", L"Службы обновлений будут остановлены, кэш загрузок и catroot2 переименованы, затем службы запустятся снова. История обновлений в «Параметрах» очистится.", L"Починить", [] {
+            RunConsole(L"net stop wuauserv /y & net stop bits /y & net stop cryptsvc /y & net stop msiserver /y & "
+                       L"rd /s /q %WINDIR%\\SoftwareDistribution.old 2>nul & rd /s /q %WINDIR%\\System32\\catroot2.old 2>nul & "
+                       L"ren %WINDIR%\\SoftwareDistribution SoftwareDistribution.old & ren %WINDIR%\\System32\\catroot2 catroot2.old & "
+                       L"net start cryptsvc & net start bits & net start wuauserv & net start msiserver & echo. & echo Готово. Проверьте обновления в Параметрах.");
+            Log(L"Запущено восстановление Windows Update в отдельном окне");
+        }); break;
+    case TA_MEMTEST: OpenTarget(L"mdsched.exe"); break;
+    case TA_PROBLEMDEV: RunConsole(L"pnputil /enum-devices /problem & echo. & echo Если список пуст — проблемных устройств нет."); break;
+    case TA_RELIAB: OpenTarget(L"perfmon.exe", L"/rel"); break;
+
+    case TA_BATTERY: StartTask(L"Создаю отчёт о батарее…", [] {
+            std::wstring p = ExpandEnv(L"%TEMP%\\FullOptimizer-battery.html"); DeleteFileW(p.c_str());
+            RunHidden(L"powercfg.exe /batteryreport /output \"" + p + L"\"", nullptr, 60000);
+            OpenWhenReady(p, L"Отчёт о батарее");
+        }); break;
+    case TA_ENERGY: {
+        std::wstring p = ExpandEnv(L"%TEMP%\\FullOptimizer-energy.html");
+        RunConsole(L"echo Анализ займёт 60 секунд... & powercfg /energy /output \"" + p + L"\" & start \"\" \"" + p + L"\"");
+        break;
+    }
+    case TA_BIOS: Confirm(L"Перезагрузиться в BIOS?", L"Компьютер сразу перезагрузится в настройки UEFI. Сохраните открытые файлы.", L"Перезагрузить", [] {
+            DWORD c = RunHidden(L"shutdown.exe /r /fw /t 0");
+            if (c != 0) { Log(L"✗ Перезагрузка в UEFI не поддерживается (старый BIOS / Legacy)"); ShowToast(L"Этот ПК не поддерживает перезагрузку в UEFI", 2); }
+        }, true); break;
+    case TA_ADVBOOT: Confirm(L"Особые варианты загрузки?", L"Компьютер сразу перезагрузится в меню восстановления Windows. Сохраните открытые файлы.", L"Перезагрузить", [] {
+            RunHidden(L"shutdown.exe /r /o /t 0");
+        }, true); break;
+
+    case TA_SYSREPORT: StartTask(L"Собираю отчёт о системе…", [] { OpenWhenReady(ExportSystemReport(), L"Отчёт о системе"); }); break;
+    case TA_APPLIST: StartTask(L"Собираю список программ…", [] { int n = 0; std::wstring p = ExportInstalledApps(n); Log(Fmt(L"Программ найдено: %d", n)); OpenWhenReady(p, L"Список программ"); }); break;
+    case TA_DRVBACKUP: {
+        std::wstring d = DesktopPath() + L"\\Драйверы (бэкап)";
+        CreateDirectoryW(d.c_str(), nullptr);
+        RunConsole(L"dism /online /export-driver /destination:\"" + d + L"\" & echo. & echo Готово. Восстановить: Диспетчер устройств - Обновить драйвер - указать эту папку.");
+        Log(L"Бэкап драйверов → " + d);
+        break;
+    }
+    case TA_GODMODE: if (CreateGodMode()) { ShowToast(L"Папка «Все настройки» на рабочем столе"); Log(L"✔ Создана папка GodMode на рабочем столе"); } break;
+    case TA_SHORTCUT: StartTask(L"Создаю ярлык…", [] { Log(CreateDesktopShortcut() ? L"✔ Ярлык FullOptimizer на рабочем столе" : L"✗ Не удалось создать ярлык"); }); break;
+    case TA_ACTIVATION: RunConsole(L"cscript //nologo %windir%\\system32\\slmgr.vbs /xpr & cscript //nologo %windir%\\system32\\slmgr.vbs /dli"); break;
     }
 }
+
+// ---- DNS
+static std::wstring g_dnsCur;
+static bool g_dnsLoaded = false;
+static std::vector<int> g_dnsLat;
+static std::atomic<bool> g_dnsPinging{ false };
+static std::mutex g_dnsMx;
+static void RefreshDns() { std::wstring c = CurrentDns(); std::lock_guard<std::mutex> lk(g_dnsMx); g_dnsCur = c; g_dnsLoaded = true; }
+
+static bool ToolMatch(const std::wstring& hay) {
+    if (g_search.empty()) return true;
+    std::wstring h = LowerW(hay), q = LowerW(g_search);
+    size_t pos = 0;
+    while (pos < q.size()) {
+        size_t e = q.find(L' ', pos); if (e == std::wstring::npos) e = q.size();
+        std::wstring w = q.substr(pos, e - pos);
+        if (!w.empty() && h.find(w) == std::wstring::npos) return false;
+        pos = e + 1;
+    }
+    return true;
+}
+
+static float ChipsHeight(const std::vector<std::wstring>& labels, float x0, float x1) {
+    float x = x0; int rows = 1;
+    for (auto& l : labels) { float w = TextW(l, 12.5f, 600) + 28; if (x + w > x1 && x > x0) { x = x0; rows++; } x += w + 8; }
+    return rows * 40.f;
+}
+
+static float DnsCard(float y) {
+    if (!g_dnsLoaded) RefreshDns();
+    std::wstring cur; std::vector<int> lat;
+    { std::lock_guard<std::mutex> lk(g_dnsMx); cur = g_dnsCur; lat = g_dnsLat; }
+    int match = DnsPresetMatch(cur);
+    std::vector<std::wstring> labels;
+    for (int i = 0; i < DnsPresetCount(); i++) {
+        std::wstring l = DnsPresetName(i);
+        if (i > 0 && i < (int)lat.size()) l += lat[i] >= 0 ? Fmt(L" · %d мс", lat[i]) : (lat[i] == -1 && !lat.empty() ? L" · нет ответа" : L"");
+        labels.push_back(l);
+    }
+    float cx0 = X0 + 76, cx1 = X1 - 20;
+    float h = 92 + ChipsHeight(labels, cx0, cx1) + 6;
+    Card(Rc(X0, y, CW, h));
+    FillAccent(Rc(X0 + 20, y + 20, 42, 42), 12, 0.18f);
+    Text(L"\xE774", Rc(X0 + 20, y + 20, 42, 42), 18, C(BLUE), 400, AL_CENTER, true, false, F_ICON);
+    Text(L"DNS-сервер", Rc(X0 + 76, y + 18, CW - 300, 24), 14.5f, C(TEXT), 600, AL_LEFT, true);
+    Text(L"Сейчас: " + (cur.empty() ? std::wstring(L"не определён") : cur) + L".  Быстрый DNS ускоряет открытие сайтов и вход в игры, AdGuard режет рекламу.",
+         Rc(X0 + 76, y + 44, CW - 96, 36), 12.5f, C(MUTED), 400, AL_LEFT, false, true);
+    std::wstring pb = g_dnsPinging ? L"Замеряю…" : L"Замерить пинг";
+    float bw = ButtonW(pb, L"\xE9D9");
+    if (Button(Id(L"dnsping"), Rc(X1 - 20 - bw, y + 16, bw, 32), pb, BTN_SECONDARY, !g_dnsPinging, L"\xE9D9")) {
+        g_dnsPinging = true;
+        std::thread([] { auto l = DnsLatency(); { std::lock_guard<std::mutex> lk(g_dnsMx); g_dnsLat = l; } g_dnsPinging = false; if (g_hwnd) PostMessageW(g_hwnd, WM_APP_REDRAW, 0, 0); }).detach();
+    }
+    float x = cx0, cy = y + 88;
+    for (int i = 0; i < (int)labels.size(); i++) {
+        float w = TextW(labels[i], 12.5f, 600) + 28;
+        if (x + w > cx1 && x > cx0) { x = cx0; cy += 40; }
+        float cw;
+        if (Chip(Id(L"dns", i), x, cy, labels[i], match == i && !cur.empty(), cw) && !g_busy) {
+            int p = i;
+            StartTask(std::wstring(L"Ставлю DNS: ") + DnsPresetName(p) + L"…", [p] {
+                std::wstring err;
+                if (SetDnsPreset(p, err)) Log(std::wstring(L"✔ DNS: ") + DnsPresetName(p)); else Log(L"✗ Не удалось сменить DNS: " + err);
+                RefreshDns();
+            });
+        }
+        x += w + 8;
+    }
+    return h;
+}
+
+// ---- таймер выключения
+static int g_shutMode = 0;   // 0 — выключение, 1 — перезагрузка
+static float ShutdownCard(float y) {
+    static const int mins[] = { 15, 30, 60, 90, 120, 180 };
+    static const wchar_t* lbl[] = { L"15 мин", L"30 мин", L"1 час", L"1.5 часа", L"2 часа", L"3 часа" };
+    float h = 140;
+    Card(Rc(X0, y, CW, h));
+    FillAccent(Rc(X0 + 20, y + 20, 42, 42), 12, 0.18f);
+    Text(L"\xE823", Rc(X0 + 20, y + 20, 42, 42), 18, C(BLUE), 400, AL_CENTER, true, false, F_ICON);
+    Text(L"Таймер выключения", Rc(X0 + 76, y + 18, CW - 300, 24), 14.5f, C(TEXT), 600, AL_LEFT, true);
+    bool rb = false; int left = ShutdownSecondsLeft(&rb);
+    std::wstring st = left < 0 ? L"Не запущен. Удобно, если оставляете ПК качать игру на ночь."
+        : Fmt(L"%s через %d:%02d:%02d", rb ? L"Перезагрузка" : L"Выключение", left / 3600, left / 60 % 60, left % 60);
+    Text(st, Rc(X0 + 76, y + 44, CW - 300, 22), 12.5f, left < 0 ? C(MUTED) : C(BLUE), left < 0 ? 400 : 600, AL_LEFT, true);
+    if (left >= 0) {
+        animating = true;
+        float bw = ButtonW(L"Отменить");
+        if (Button(Id(L"shutcancel"), Rc(X1 - 20 - bw, y + 18, bw, 32), L"Отменить", BTN_DANGER)) { ScheduleShutdown(0, false); Log(L"Таймер выключения отменён"); ShowToast(L"Таймер отменён", 1); }
+    } else {
+        float w, x = X1 - 20;
+        float w1 = TextW(L"Перезагрузка", 12.5f, 600) + 28, w0 = TextW(L"Выключение", 12.5f, 600) + 28;
+        if (Chip(Id(L"shutm", 1), x - w1, y + 18, L"Перезагрузка", g_shutMode == 1, w)) g_shutMode = 1;
+        if (Chip(Id(L"shutm", 0), x - w1 - 8 - w0, y + 18, L"Выключение", g_shutMode == 0, w)) g_shutMode = 0;
+    }
+    float x = X0 + 76;
+    for (int i = 0; i < 6; i++) {
+        float w;
+        if (Chip(Id(L"shut", i), x, y + 86, lbl[i], false, w)) {
+            bool reboot = g_shutMode == 1;
+            if (ScheduleShutdown(mins[i], reboot)) { Log(std::wstring(reboot ? L"⏰ Перезагрузка через " : L"⏰ Выключение через ") + lbl[i]); ShowToast(std::wstring(L"Таймер: ") + lbl[i]); }
+            else ShowToast(L"Не удалось запустить таймер", 2);
+        }
+        x += w + 8;
+    }
+    return h;
+}
+
 static void PageTools() {
-    float y = PageHeader(L"Инструменты", L"Встроенные средства Windows для диагностики и обслуживания");
+    float y = PageHeader(L"Инструменты", Fmt(L"%d инструментов для ремонта, обслуживания и ускорения Windows", TOOL_N + 2));
+    SearchBox(Rc(X0, y, CW, 42), L"Поиск инструмента: «звук», «wifi», «bios», «ram», «драйверы»…");
+    y += 56;
     BeginScroll(Id(L"scroll", P_TOOLS), Rc(X0 - 4, y, CW + 12, Y1 - y));
     float w2 = (CW - 16) / 2, h = 124;
-    int n = (int)(sizeof TOOLS / sizeof TOOLS[0]);
-    for (int i = 0; i < n; i++) {
-        const ToolDef& t = TOOLS[i];
-        float x = X0 + (i % 2) * (w2 + 16), yy = y + (i / 2) * (h + 14);
-        Card(Rc(x, yy, w2, h));
-        FillAccent(Rc(x + 20, yy + 20, 42, 42), 12, 0.18f);
-        Text(t.icon, Rc(x + 20, yy + 20, 42, 42), 18, C(t.action == 7 ? 0xFF8DA0 : BLUE), 400, AL_CENTER, true, false, F_ICON);
-        Text(t.title, Rc(x + 76, yy + 18, w2 - 96, 24), 14.5f, C(TEXT), 600, AL_LEFT, true);
-        Text(t.desc, Rc(x + 76, yy + 44, w2 - 96, 40), 12.5f, C(MUTED), 400, AL_LEFT, false, true);
-        float bw = ButtonW(t.btn);
-        if (Button(Id(L"tool", i), Rc(x + w2 - 20 - bw, yy + h - 50, bw, 34), t.btn, t.action == 7 ? BTN_DANGER : BTN_SECONDARY, !g_busy)) RunTool(t.action);
+    uint64_t memFree = 0, memSb = 0;
+    static ULONGLONG memT = 0; static uint64_t cFree = 0, cSb = 0;
+    if (GetTickCount64() - memT > 1500) { memT = GetTickCount64(); MemListInfo(cFree, cSb); }
+    memFree = cFree; memSb = cSb;
+    bool any = false;
+    for (int s = 0; s < TS_COUNT; s++) {
+        bool dns = s == TS_NET && ToolMatch(L"dns днс cloudflare google quad9 adguard реклама пинг сеть"), shut = s == TS_POWER && ToolMatch(L"таймер выключение перезагрузка ночь shutdown питание");
+        std::vector<int> items;
+        for (int i = 0; i < TOOL_N; i++) if (TOOLS[i].sec == s && ToolMatch(std::wstring(TOOLS[i].title) + L" " + TOOLS[i].desc + L" " + TOOLS[i].keys + L" " + TOOL_SECS[s])) items.push_back(i);
+        if (items.empty() && !dns && !shut) continue;
+        any = true;
+        Text(TOOL_SECS[s], Rc(X0 + 4, y, CW, 22), 11, C(DIM), 700, AL_LEFT, true);
+        y += 30;
+        if (dns) y += DnsCard(y) + 14;
+        if (shut) y += ShutdownCard(y) + 14;
+        for (int k = 0; k < (int)items.size(); k++) {
+            const ToolDef& t = TOOLS[items[k]];
+            float x = X0 + (k % 2) * (w2 + 16), yy = y + (k / 2) * (h + 14);
+            bool danger = t.kind == TK_DANGER, on = ToolOn(t.action);
+            Card(Rc(x, yy, w2, h));
+            FillAccent(Rc(x + 20, yy + 20, 42, 42), 12, t.kind == TK_TOGGLE && on ? 0.45f : 0.18f);
+            Text(t.icon, Rc(x + 20, yy + 20, 42, 42), 18, C(danger ? 0xFF8DA0 : BLUE), 400, AL_CENTER, true, false, F_ICON);
+            Text(t.title, Rc(x + 76, yy + 18, w2 - 150, 24), 14.5f, C(TEXT), 600, AL_LEFT, true);
+            Text(t.desc, Rc(x + 76, yy + 44, w2 - 96, 40), 12.5f, C(MUTED), 400, AL_LEFT, false, true);
+            std::wstring extra;
+            if (t.action == TA_RAM && memSb) extra = L"Кэш: " + FormatSize(memSb) + L" · свободно: " + FormatSize(memFree);
+            if (t.action == TA_AUTORAM && on) extra = Fmt(L"Работает · очисток: %d", AutoRamRuns());
+            if (t.action == TA_TIMER) { float ms = TimerResCurrentMs(); if (ms > 0) extra = Fmt(L"Сейчас: %.2f мс", ms); }
+            if (!extra.empty()) Text(extra, Rc(x + 20, yy + h - 46, w2 - 180, 28), 11.5f, C(on || t.action == TA_RAM || t.action == TA_TIMER ? BLUE : DIM), 600, AL_LEFT, true);
+            if (t.kind == TK_TOGGLE) {
+                if (Toggle(Id(L"tooltg", t.action), Rc(x + w2 - 20 - 46, yy + 20, 46, 26), on, !g_busy)) RunTool(t.action);
+            } else {
+                float bw = ButtonW(t.btn);
+                if (Button(Id(L"tool", t.action), Rc(x + w2 - 20 - bw, yy + h - 50, bw, 34), t.btn, danger ? BTN_DANGER : BTN_SECONDARY, !g_busy)) RunTool(t.action);
+            }
+        }
+        y += ((items.size() + 1) / 2) * (h + 14) + 10;
     }
-    y += ((n + 1) / 2) * (h + 14) + 4;
+    if (!any) Text(L"По запросу «" + g_search + L"» ничего не найдено", Rc(X0, y + 30, CW, 26), 15, C(MUTED), 600, AL_CENTER, true);
 
     // быстрые ссылки
     struct Link { const wchar_t* label; const wchar_t* target; const wchar_t* args; };
     static const Link links[] = {
         { L"Настройки графики", L"ms-settings:display-advancedgraphics", L"" }, { L"Дисплей и частота", L"ms-settings:display", L"" },
         { L"Игровой режим", L"ms-settings:gaming-gamemode", L"" }, { L"Электропитание", L"powercfg.cpl", L"" },
-        { L"Диспетчер устройств", L"devmgmt.msc", L"" }, { L"Восстановление системы", L"rstrui.exe", L"" },
-        { L"Программы и компоненты", L"appwiz.cpl", L"" }, { L"Папка программы", L"", L"" },
+        { L"Диспетчер устройств", L"devmgmt.msc", L"" }, { L"Диспетчер задач", L"taskmgr.exe", L"" },
+        { L"Монитор ресурсов", L"resmon.exe", L"" }, { L"Службы", L"services.msc", L"" },
+        { L"Просмотр событий", L"eventvwr.msc", L"" }, { L"Конфигурация системы", L"msconfig.exe", L"" },
+        { L"Редактор реестра", L"regedit.exe", L"" }, { L"Планировщик заданий", L"taskschd.msc", L"" },
+        { L"Сетевые подключения", L"ncpa.cpl", L"" }, { L"Звук", L"mmsys.cpl", L"" }, { L"Мышь", L"main.cpl", L"" },
+        { L"Управление дисками", L"diskmgmt.msc", L"" }, { L"Память устройства", L"ms-settings:storagesense", L"" },
+        { L"Центр обновления", L"ms-settings:windowsupdate", L"" }, { L"Безопасность Windows", L"windowsdefender:", L"" },
+        { L"Конфиденциальность", L"ms-settings:privacy", L"" }, { L"Панель управления", L"control.exe", L"" },
+        { L"Сведения о системе", L"msinfo32.exe", L"" }, { L"Средство DirectX", L"dxdiag.exe", L"" },
+        { L"Восстановление системы", L"rstrui.exe", L"" }, { L"Программы и компоненты", L"appwiz.cpl", L"" },
+        { L"Компоненты Windows", L"optionalfeatures.exe", L"" }, { L"Папка автозагрузки", L"shell:startup", L"" },
+        { L"Папка TEMP", L"%TEMP%", L"" }, { L"Папка программы", L"", L"" },
     };
-    int rows = 1; { float lx = X0 + 20; for (auto& l : links) { float bw = ButtonW(l.label, nullptr, 12.5f); if (lx + bw > X1 - 20) { lx = X0 + 20; rows++; } lx += bw + 8; } }
-    float lh = 46 + rows * 42 + 12;
-    Card(Rc(X0, y, CW, lh));
-    Text(L"БЫСТРЫЕ ССЫЛКИ", Rc(X0 + 20, y + 16, 300, 18), 11, C(DIM), 700, AL_LEFT, true);
-    float lx = X0 + 20, ly = y + 46;
-    for (int i = 0; i < (int)(sizeof links / sizeof links[0]); i++) {
-        float bw = ButtonW(links[i].label, nullptr, 12.5f);
-        if (lx + bw > X1 - 20) { lx = X0 + 20; ly += 42; }
-        if (Button(Id(L"link", i), Rc(lx, ly, bw, 34), links[i].label, BTN_SECONDARY, true, nullptr, 12.5f)) {
-            if (!*links[i].target) OpenTarget(ExeDir()); else OpenTarget(links[i].target, links[i].args);
+    std::vector<int> li;
+    for (int i = 0; i < (int)(sizeof links / sizeof links[0]); i++) if (ToolMatch(std::wstring(links[i].label) + L" ссылка открыть")) li.push_back(i);
+    if (!li.empty()) {
+        int rows = 1; { float lx = X0 + 20; for (int i : li) { float bw = ButtonW(links[i].label, nullptr, 12.5f); if (lx + bw > X1 - 20) { lx = X0 + 20; rows++; } lx += bw + 8; } }
+        float lh = 46 + rows * 42 + 12;
+        Card(Rc(X0, y, CW, lh));
+        Text(L"БЫСТРЫЕ ССЫЛКИ", Rc(X0 + 20, y + 16, 300, 18), 11, C(DIM), 700, AL_LEFT, true);
+        float lx = X0 + 20, ly = y + 46;
+        for (int i : li) {
+            float bw = ButtonW(links[i].label, nullptr, 12.5f);
+            if (lx + bw > X1 - 20) { lx = X0 + 20; ly += 42; }
+            if (Button(Id(L"link", i), Rc(lx, ly, bw, 34), links[i].label, BTN_SECONDARY, true, nullptr, 12.5f)) {
+                if (!*links[i].target) OpenTarget(ExeDir()); else OpenTarget(ExpandEnv(links[i].target), links[i].args);
+            }
+            lx += bw + 8;
         }
-        lx += bw + 8;
+        y += lh;
     }
-    y += lh;
     EndScroll(y);
 }
 
@@ -2171,7 +2486,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_MOUSELEAVE: in.mx = in.my = -1e6f; InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_LBUTTONDOWN:
         in.mx = GET_X_LPARAM(lp) / g_scale; in.my = GET_Y_LPARAM(lp) / g_scale;
-        if (g_page == P_INSTALL && !g_modal.open && g_ob == OB_NONE)   // фокус поиска — сразу при нажатии
+        if ((g_page == P_INSTALL || g_page == P_TOOLS) && !g_modal.open && g_ob == OB_NONE)   // фокус поиска — сразу при нажатии
             g_searchFocus = in.mx >= g_searchRect.left && in.mx < g_searchRect.right && in.my >= g_searchRect.top && in.my < g_searchRect.bottom;
         in.down = true; in.pressed = true; SetCapture(h); InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_LBUTTONUP:
@@ -2180,7 +2495,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: in.wheel += GET_WHEEL_DELTA_WPARAM(wp) / 120.f; InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
-            bool inSearch = g_page == P_INSTALL && g_ob == OB_NONE && !g_modal.open && in.mx >= g_searchRect.left && in.mx < g_searchRect.right - 40 &&
+            bool inSearch = (g_page == P_INSTALL || g_page == P_TOOLS) && g_ob == OB_NONE && !g_modal.open && in.mx >= g_searchRect.left && in.mx < g_searchRect.right - 40 &&
                             in.my >= g_searchRect.top && in.my < g_searchRect.bottom;
             SetCursor(LoadCursor(nullptr, inSearch ? IDC_IBEAM : wantHand ? IDC_HAND : IDC_ARROW));
             return TRUE;
@@ -2189,18 +2504,18 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN:
         if (wp == VK_ESCAPE) {
             if (g_modal.open) g_modal.open = false;
-            else if (g_page == P_INSTALL) { if (!g_search.empty()) { g_search.clear(); ResetScroll(Id(L"scroll", P_INSTALL)); } else g_searchFocus = false; }
-        } else if (wp == 'F' && (GetKeyState(VK_CONTROL) & 0x8000) && g_ob == OB_NONE) { g_page = P_INSTALL; g_searchFocus = true; }
+            else if (g_page == P_INSTALL || g_page == P_TOOLS) { if (!g_search.empty()) { g_search.clear(); ResetScroll(Id(L"scroll", g_page)); } else g_searchFocus = false; }
+        } else if (wp == 'F' && (GetKeyState(VK_CONTROL) & 0x8000) && g_ob == OB_NONE) { if (g_page != P_TOOLS) g_page = P_INSTALL; g_searchFocus = true; }
         InvalidateRect(h, nullptr, FALSE);
         return 0;
     case WM_CHAR:
-        if (g_page == P_INSTALL && g_searchFocus && !g_modal.open && g_ob == OB_NONE) {
+        if ((g_page == P_INSTALL || g_page == P_TOOLS) && g_searchFocus && !g_modal.open && g_ob == OB_NONE) {
             wchar_t c = (wchar_t)wp;
             if (c == 8) { if (!g_search.empty()) g_search.pop_back(); }
             else if (c == 127) g_search.clear();
             else if (c >= 32 && g_search.size() < 40) g_search += c;
             else return 0;
-            ResetScroll(Id(L"scroll", P_INSTALL));
+            ResetScroll(Id(L"scroll", g_page));
             InvalidateRect(h, nullptr, FALSE);
         }
         return 0;
@@ -2289,6 +2604,8 @@ static int Screenshots(const std::wstring& dir) {
     // магазин с поиском
     g_page = P_INSTALL; g_search = L"discord"; settle(); save(L"store_search");
     g_search.clear(); g_storeFilter = 10; settle(); save(L"store_filter_gamer");
+    g_storeFilter = -1; g_page = P_TOOLS; settle(); g_search = L"dns"; settle(); save(L"tools_dns");
+    g_search = L"таймер"; settle(); save(L"tools_timer"); g_search.clear();
     g_storeFilter = -1;
     ShowToast(L"Тема «Океан» применена"); g_page = P_THEME; settle(); save(L"toast");
     g_scanning = true; g_scanStep = 4; g_page = P_SCAN;
@@ -2416,6 +2733,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
     PlaceInitial(g_hwnd, BASE_W, BASE_H, g_scale);
     ShowWindow(g_hwnd, SW_SHOW);
     SetTimer(g_hwnd, 1, 1000, nullptr);
+    ApplySavedToolOpts();
     StartScan();          // при запуске сразу сканируем ПК
     StartWingetDetect();  // параллельно — какие программы установлены и что можно обновить
 

@@ -13,7 +13,7 @@
 
 // ============================================================ о программе
 #define APP_NAME    L"FullOptimizer"
-#define APP_VERSION L"2.3"
+#define APP_VERSION L"2.5"
 #define APP_AUTHOR  L"Denuver"
 #define APP_GITHUB  L"https://github.com/Denuver"
 
@@ -198,3 +198,29 @@ void InitSysInfo();
 void SampleSys();
 void BuildTips();
 std::wstring UptimeStr();
+
+// ============================================================ доп. инструменты (tools.cpp)
+std::wstring DesktopPath();
+bool     MemListInfo(uint64_t& freeB, uint64_t& standbyB);
+uint64_t PurgeStandbyMemory(bool lowOnly, std::wstring& msg);
+bool AutoRamEnabled(); int AutoRamRuns(); void SetAutoRam(bool on);
+bool  TimerResHeld(); float TimerResCurrentMs(); bool SetTimerResHold(bool on);
+std::vector<std::wstring> RunningBackgroundApps();
+int  KillBackgroundApps();
+void RestartGpuDriver();
+bool RestartAudio();
+const wchar_t* DnsPresetName(int i);
+int  DnsPresetCount();
+bool SetDnsPreset(int i, std::wstring& err);
+std::wstring CurrentDns();
+int  DnsPresetMatch(const std::wstring& cur);
+std::vector<int> DnsLatency();
+std::wstring ExportWifiPasswords(int& count);
+std::wstring ExportInstalledApps(int& count);
+std::wstring ExportSystemReport();
+bool CreateGodMode();
+bool CreateDesktopShortcut();
+void RebuildIconCache();
+bool ScheduleShutdown(int minutes, bool reboot);   // minutes <= 0 — отменить
+int  ShutdownSecondsLeft(bool* reboot = nullptr);
+int  ResetInputDefaults();   // стандартные настройки клавиатуры и мыши, возвращает число изменённых параметров

@@ -184,6 +184,29 @@ void InitCleaners() {
                         L"%APPDATA%\\Microsoft\\Windows\\Recent\\CustomDestinations" }); });
     AddC(L"Кэш эскизов", L"Миниатюры картинок и видео в проводнике, пересоздаются автоматически", false,
         [] { return E({ L"%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer\\thumbcache_*.db" }); });
+    AddC(L"Кэш игровых лаунчеров", L"Веб-кэш и логи Epic Games, Battle.net, EA, Riot, Ubisoft. Игры и сохранения не трогаются", false,
+        [] { return E({ L"%LOCALAPPDATA%\\EpicGamesLauncher\\Saved\\webcache", L"%LOCALAPPDATA%\\EpicGamesLauncher\\Saved\\webcache_4147",
+                        L"%LOCALAPPDATA%\\EpicGamesLauncher\\Saved\\webcache_4430", L"%LOCALAPPDATA%\\EpicGamesLauncher\\Saved\\Logs",
+                        L"%LOCALAPPDATA%\\Battle.net\\Cache", L"%LOCALAPPDATA%\\Blizzard Entertainment\\Battle.net\\Cache",
+                        L"%LOCALAPPDATA%\\Electronic Arts\\EA Desktop\\Logs", L"%LOCALAPPDATA%\\Electronic Arts\\EA Desktop\\CEF\\BrowserCache",
+                        L"%LOCALAPPDATA%\\Riot Games\\Riot Client\\Logs", L"%LOCALAPPDATA%\\Ubisoft Game Launcher\\logs",
+                        L"%ProgramFiles(x86)%\\Steam\\logs", L"%ProgramFiles(x86)%\\Steam\\dumps" }); });
+    AddC(L"Кэш Spotify, Teams и Telegram", L"Временные данные мессенджеров и музыки. Переписка и скачанные треки остаются", false,
+        [] { return E({ L"%LOCALAPPDATA%\\Spotify\\Browser\\Cache", L"%LOCALAPPDATA%\\Spotify\\Data",
+                        L"%APPDATA%\\Microsoft\\Teams\\Cache", L"%APPDATA%\\Microsoft\\Teams\\Code Cache", L"%APPDATA%\\Microsoft\\Teams\\GPUCache",
+                        L"%APPDATA%\\Telegram Desktop\\tdata\\user_data\\cache", L"%APPDATA%\\Telegram Desktop\\tdata\\emoji\\cache" }); });
+    AddC(L"Кэш Microsoft Store и приложений", L"Временные файлы магазина и UWP-приложений", false,
+        [] {
+            std::vector<std::wstring> v;
+            for (auto& d : SubDirs(ExpandEnv(L"%LOCALAPPDATA%\\Packages"))) { if (IsDir(d + L"\\AC\\INetCache")) v.push_back(d + L"\\AC\\INetCache"); if (IsDir(d + L"\\TempState")) v.push_back(d + L"\\TempState"); }
+            return v;
+        });
+    AddC(L"Кэш разработчика (npm, pip, VS Code)", L"Пакеты скачаются заново при следующей установке", false,
+        [] { return E({ L"%LOCALAPPDATA%\\npm-cache", L"%APPDATA%\\npm-cache", L"%LOCALAPPDATA%\\pip\\cache", L"%LOCALAPPDATA%\\Yarn\\Cache",
+                        L"%APPDATA%\\Code\\Cache", L"%APPDATA%\\Code\\CachedData", L"%APPDATA%\\Code\\CachedExtensionVSIXs", L"%LOCALAPPDATA%\\NuGet\\v3-cache" }); });
+    AddC(L"Старые журналы установки и обновлений", L"Логи setupapi, Windows Update, MeasuredBoot и службы восстановления обновлений", false,
+        [] { return E({ L"%WINDIR%\\inf\\setupapi.*.log", L"%WINDIR%\\SoftwareDistribution\\DataStore\\Logs", L"%WINDIR%\\Logs\\WindowsUpdate",
+                        L"%WINDIR%\\Logs\\MeasuredBoot", L"%WINDIR%\\Logs\\SIH", L"%WINDIR%\\Logs\\waasmedic" }); });
     AddC(L"Корзина", L"Файлы будут удалены безвозвратно", false, [] { return std::vector<std::wstring>{}; }).special = 1;
     AddC(L"Сбросить DNS-кэш", L"Помогает, если какой-то сайт или сервер «не находится»", true, [] { return std::vector<std::wstring>{}; }).special = 2;
 }
