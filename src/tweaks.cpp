@@ -1,6 +1,7 @@
 #include "app.h"
 #include <powrprof.h>
 #include <mutex>
+#include <atomic>
 #include <cwctype>
 
 #define HKLM HKEY_LOCAL_MACHINE
@@ -309,6 +310,12 @@ void InitTweaks() {
             L"Delivery Optimization не отдаёт обновления Windows через ваш интернет другим компьютерам — канал не забивается в фоне.");
         t.rec = true;
         t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization", L"DODownloadMode", 0) };
+    }
+    {
+        Tweak& t = Add(L"net.bgdl", CAT_NET, L"Ограничить фоновую загрузку обновлений (10% канала)",
+            L"Windows Update и Microsoft Store качают обновления в фоне не быстрее 10% скорости интернета — меньше лагов и пинга, если обновление началось во время игры. Когда вы сами нажимаете «Проверить обновления», скорость не ограничена.");
+        t.rec = true;
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization", L"DOPercentageMaxBackgroundBandwidth", 10) };
     }
     {
         Tweak& t = Add(L"net.nagle", CAT_NET, L"Отключить алгоритм Нейгла (TCP)",
@@ -1353,13 +1360,17 @@ void InitTweaks() {
         Tweak& t = Add(L"mem.mmagent", CAT_MEM, L"Отключить сжатие памяти (для 16 ГБ+)",
             L"Windows не тратит процессор на сжатие страниц ОЗУ и поиск одинаковых страниц. Имеет смысл при 16 ГБ памяти и больше; при 8 ГБ лучше не трогать.");
         t.risk = RISK_MED; t.reboot = true;
-        t.check = [] {
+        // PowerShell медленный, поэтому состояние запоминаем и перечитываем только после изменения.
+        // Без прав администратора Get-MMAgent выдаёт ошибку — это НЕ значит «уже отключено».
+        static std::atomic<int> mma{ -1 };
+        static auto query = [] {
             std::wstring o;
-            RunHidden(L"powershell.exe -NoProfile -Command \"$m=Get-MMAgent; if(-not $m.MemoryCompression -and -not $m.PageCombining){'OFF'}else{'ON'}\"", &o, 30000);
-            return o.find(L"OFF") != std::wstring::npos;
+            RunHidden(L"powershell.exe -NoProfile -Command \"try{$m=Get-MMAgent -ErrorAction Stop; if($m.MemoryCompression -eq $false -and $m.PageCombining -eq $false){'MMA_OFF'}else{'MMA_ON'}}catch{'MMA_ERR'}\"", &o, 30000);
+            mma = o.find(L"MMA_OFF") != std::wstring::npos ? 1 : 0;
         };
-        t.apply = [] { RunHidden(L"powershell.exe -NoProfile -Command \"Disable-MMAgent -MemoryCompression; Disable-MMAgent -PageCombining\"", nullptr, 60000); };
-        t.revert = [] { RunHidden(L"powershell.exe -NoProfile -Command \"Enable-MMAgent -MemoryCompression; Enable-MMAgent -PageCombining\"", nullptr, 60000); };
+        t.check = [] { if (mma < 0) query(); return mma == 1; };
+        t.apply = [] { RunHidden(L"powershell.exe -NoProfile -Command \"Disable-MMAgent -MemoryCompression; Disable-MMAgent -PageCombining\"", nullptr, 60000); query(); };
+        t.revert = [] { RunHidden(L"powershell.exe -NoProfile -Command \"Enable-MMAgent -MemoryCompression; Enable-MMAgent -PageCombining\"", nullptr, 60000); query(); };
     }
 
     // --- интерфейс

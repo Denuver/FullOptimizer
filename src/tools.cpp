@@ -13,10 +13,13 @@
 #include <wlanapi.h>
 #include <thread>
 #include <atomic>
+#include <mutex>
 #include <fstream>
 #include <algorithm>
 
+#include <winhttp.h>
 #pragma comment(lib, "wlanapi.lib")
+#pragma comment(lib, "winhttp.lib")
 
 // ------------------------------------------------------------ общие помощники
 std::wstring DesktopPath() {
@@ -84,16 +87,18 @@ uint64_t PurgeStandbyMemory(bool lowOnly, std::wstring& msg) {
 }
 
 static std::atomic<bool> g_autoRam{ false };
-static std::atomic<int> g_autoRamRuns{ 0 };
+static std::atomic<int> g_autoRamRuns{ 0 }, g_autoRamGen{ 0 };
 bool AutoRamEnabled() { return g_autoRam; }
 int  AutoRamRuns() { return g_autoRamRuns; }
 void SetAutoRam(bool on) {
     bool was = g_autoRam.exchange(on);
     if (on && !was) {
-        std::thread([] {
-            while (g_autoRam) {
-                for (int i = 0; i < 30 && g_autoRam; i++) Sleep(1000);
-                if (!g_autoRam) break;
+        int gen = ++g_autoRamGen;   // старый поток завершится, даже если выключить и сразу включить
+        std::thread([gen] {
+            auto alive = [gen] { return g_autoRam && gen == g_autoRamGen; };
+            while (alive()) {
+                for (int i = 0; i < 30 && alive(); i++) Sleep(1000);
+                if (!alive()) break;
                 uint64_t fr = 0, sb = 0;
                 MEMORYSTATUSEX ms{ sizeof ms }; GlobalMemoryStatusEx(&ms);
                 // свободной (не кэшированной) памяти меньше 1 ГБ, а кэш большой — чистим
@@ -104,6 +109,98 @@ void SetAutoRam(bool on) {
             }
         }).detach();
     }
+}
+
+// ------------------------------------------------------------ режим матча
+// Пока запущена игра, браузеры, лаунчеры и синхронизация получают приоритет «ниже среднего». Процесс игры не трогаем.
+// Discord, OBS, Teams и музыка сюда не входят — иначе заикался бы звук или запись.
+static const wchar_t* MATCH_BG[] = {
+    L"chrome.exe", L"msedge.exe", L"firefox.exe", L"opera.exe", L"brave.exe", L"browser.exe", L"vivaldi.exe",
+    L"steamwebhelper.exe", L"EpicGamesLauncher.exe", L"EpicWebHelper.exe", L"Battle.net.exe", L"EADesktop.exe", L"EABackgroundService.exe", L"upc.exe", L"UbisoftConnect.exe", L"GalaxyClient.exe",
+    L"wallpaper32.exe", L"wallpaper64.exe", L"OneDrive.exe", L"GoogleDriveFS.exe", L"Dropbox.exe", L"qbittorrent.exe", L"uTorrent.exe", L"CCXProcess.exe", L"Creative Cloud.exe",
+};
+struct Lowered { DWORD pid; uint64_t born; };
+static std::mutex g_matchMx;
+static std::vector<std::pair<std::wstring, std::wstring>> g_matchGames;   // exe, название
+static std::vector<Lowered> g_lowered;
+static std::wstring g_matchGame;
+static std::atomic<bool> g_match{ false };
+static std::atomic<int> g_matchGen{ 0 };
+
+static uint64_t ProcBorn(HANDLE h) {
+    FILETIME c, e, k, u; if (!GetProcessTimes(h, &c, &e, &k, &u)) return 0;
+    return ((uint64_t)c.dwHighDateTime << 32) | c.dwLowDateTime;
+}
+static bool LowerProc(DWORD pid) {   // только с обычного приоритета; вызывать под g_matchMx
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION, FALSE, pid);
+    if (!h) return false;
+    bool ok = false; uint64_t born = ProcBorn(h);
+    if (born && GetPriorityClass(h) == NORMAL_PRIORITY_CLASS && SetPriorityClass(h, BELOW_NORMAL_PRIORITY_CLASS)) {
+        bool known = false; for (auto& l : g_lowered) if (l.pid == pid && l.born == born) known = true;
+        if (!known) g_lowered.push_back({ pid, born });
+        ok = true;
+    }
+    CloseHandle(h);
+    return ok;
+}
+static int RestoreLowered() {        // вызывать под g_matchMx
+    int n = 0;
+    for (auto& l : g_lowered) {
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION, FALSE, l.pid);
+        if (!h) continue;
+        // тот же процесс (номер мог достаться другому) и приоритет никто больше не менял
+        if (ProcBorn(h) == l.born && GetPriorityClass(h) == BELOW_NORMAL_PRIORITY_CLASS && SetPriorityClass(h, NORMAL_PRIORITY_CLASS)) n++;
+        CloseHandle(h);
+    }
+    g_lowered.clear(); g_matchGame.clear();
+    return n;
+}
+bool MatchModeOn() { return g_match; }
+std::wstring MatchGame() { std::lock_guard<std::mutex> lk(g_matchMx); return g_matchGame; }
+int MatchLowered() { std::lock_guard<std::mutex> lk(g_matchMx); return (int)g_lowered.size(); }
+int MatchSelfTest(DWORD pid, bool restore) { std::lock_guard<std::mutex> lk(g_matchMx); return restore ? RestoreLowered() : LowerProc(pid); }
+void SetMatchGames(const std::vector<GameInfo>& games) {
+    std::lock_guard<std::mutex> lk(g_matchMx);
+    g_matchGames.clear();
+    for (auto& g : games) if (!g.exe.empty()) g_matchGames.push_back({ g.exe.substr(g.exe.find_last_of(L'\\') + 1), g.name });
+}
+static bool MatchSnapshot(std::wstring& game, std::vector<DWORD>& bg) {   // вызывать под g_matchMx
+    HANDLE sn = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (sn == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe{ sizeof pe };
+    if (Process32FirstW(sn, &pe)) do {
+        if (game.empty()) for (auto& g : g_matchGames) if (!_wcsicmp(pe.szExeFile, g.first.c_str())) { game = g.second; break; }
+        for (auto b : MATCH_BG) if (!_wcsicmp(pe.szExeFile, b)) { bg.push_back(pe.th32ProcessID); break; }
+    } while (Process32NextW(sn, &pe));
+    CloseHandle(sn);
+    return true;
+}
+std::wstring MatchDetect(int& background) {
+    std::lock_guard<std::mutex> lk(g_matchMx);
+    std::vector<DWORD> bg; std::wstring game; MatchSnapshot(game, bg); background = (int)bg.size();
+    return game;
+}
+static void MatchTick() {            // вызывать под g_matchMx
+    std::vector<DWORD> bg; std::wstring game;
+    if (!MatchSnapshot(game, bg)) return;
+    if (game.empty()) {
+        if (!g_matchGame.empty()) { std::wstring was = g_matchGame; int n = RestoreLowered(); Log(Fmt(L"🎮 Режим матча: %s закрыта, приоритет возвращён процессам: %d", was.c_str(), n)); }
+        return;
+    }
+    int n = 0; for (DWORD pid : bg) if (LowerProc(pid)) n++;
+    if (g_matchGame != game) { g_matchGame = game; Log(Fmt(L"🎮 Режим матча: запущена %s, понижен приоритет фоновых процессов: %d", game.c_str(), n)); }
+}
+void SetMatchMode(bool on) {
+    bool was = g_match.exchange(on);
+    if (!on) { ++g_matchGen; std::lock_guard<std::mutex> lk(g_matchMx); RestoreLowered(); return; }
+    if (was) return;
+    int gen = ++g_matchGen;
+    std::thread([gen] {
+        while (gen == g_matchGen) {
+            { std::lock_guard<std::mutex> lk(g_matchMx); if (gen == g_matchGen) MatchTick(); }
+            for (int i = 0; i < 20 && gen == g_matchGen; i++) Sleep(250);
+        }
+    }).detach();
 }
 
 // ------------------------------------------------------------ разрешение системного таймера
@@ -415,22 +512,25 @@ int ResetInputDefaults() {
     int n = 0;
     auto sz = [&](HKEY r, const wchar_t* p, const wchar_t* v, const wchar_t* d) { if (RegWriteSz(r, p, v, d)) n++; };
     auto dw = [&](HKEY r, const wchar_t* p, const wchar_t* v, DWORD d) { if (RegWriteDword(r, p, v, d)) n++; };
-    sz(HKEY_CURRENT_USER, L"Control Panel\Keyboard", L"KeyboardDelay", L"1");
-    sz(HKEY_CURRENT_USER, L"Control Panel\Keyboard", L"KeyboardSpeed", L"31");
-    dw(HKEY_LOCAL_MACHINE, L"SYSTEM\CurrentControlSet\Services\kbdclass\Parameters", L"KeyboardDataQueueSize", 100);
-    dw(HKEY_LOCAL_MACHINE, L"SYSTEM\CurrentControlSet\Services\mouclass\Parameters", L"MouseDataQueueSize", 100);
-    const wchar_t* A = L"Control Panel\Accessibility\Keyboard Response";
-    sz(HKEY_CURRENT_USER, L"Control Panel\Accessibility\StickyKeys", L"Flags", L"506");
-    sz(HKEY_CURRENT_USER, L"Control Panel\Accessibility\ToggleKeys", L"Flags", L"58");
+    sz(HKEY_CURRENT_USER, L"Control Panel\\Keyboard", L"KeyboardDelay", L"1");
+    sz(HKEY_CURRENT_USER, L"Control Panel\\Keyboard", L"KeyboardSpeed", L"31");
+    dw(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\kbdclass\\Parameters", L"KeyboardDataQueueSize", 100);
+    dw(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\mouclass\\Parameters", L"MouseDataQueueSize", 100);
+    const wchar_t* A = L"Control Panel\\Accessibility\\Keyboard Response";
+    sz(HKEY_CURRENT_USER, L"Control Panel\\Accessibility\\StickyKeys", L"Flags", L"506");
+    sz(HKEY_CURRENT_USER, L"Control Panel\\Accessibility\\ToggleKeys", L"Flags", L"58");
     sz(HKEY_CURRENT_USER, A, L"Flags", L"122");
     sz(HKEY_CURRENT_USER, A, L"DelayBeforeAcceptance", L"1000");
     sz(HKEY_CURRENT_USER, A, L"AutoRepeatDelay", L"1000");
     sz(HKEY_CURRENT_USER, A, L"AutoRepeatRate", L"500");
     sz(HKEY_CURRENT_USER, A, L"BounceTime", L"0");
-    sz(HKEY_CURRENT_USER, L"Keyboard Layout\Toggle", L"Hotkey", L"1");
-    sz(HKEY_CURRENT_USER, L"Keyboard Layout\Toggle", L"Language Hotkey", L"1");
-    sz(HKEY_CURRENT_USER, L"Keyboard Layout\Toggle", L"Layout Hotkey", L"2");
-    if (RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\csrss.exe\PerfOptions") == ERROR_SUCCESS) n++;
+    sz(HKEY_CURRENT_USER, L"Keyboard Layout\\Toggle", L"Hotkey", L"1");
+    sz(HKEY_CURRENT_USER, L"Keyboard Layout\\Toggle", L"Language Hotkey", L"1");
+    sz(HKEY_CURRENT_USER, L"Keyboard Layout\\Toggle", L"Layout Hotkey", L"2");
+    if (RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\csrss.exe\\PerfOptions") == ERROR_SUCCESS) n++;
+    // версия 2.5 из-за ошибки в путях писала в эти лишние ключи вместо настоящих — убираем их
+    for (auto junk : { L"Control PanelKeyboard", L"Control PanelAccessibilityStickyKeys", L"Control PanelAccessibilityToggleKeys", L"Control PanelAccessibilityKeyboard Response", L"Keyboard LayoutToggle" })
+        RegDeleteTreeW(HKEY_CURRENT_USER, junk);
     // применить повтор клавиш и фильтрацию сразу, без перезахода
     SystemParametersInfoW(SPI_SETKEYBOARDDELAY, 1, nullptr, SPIF_SENDCHANGE);
     SystemParametersInfoW(SPI_SETKEYBOARDSPEED, 31, nullptr, SPIF_SENDCHANGE);
@@ -440,4 +540,98 @@ int ResetInputDefaults() {
     sk.dwFlags &= ~SKF_STICKYKEYSON; SystemParametersInfoW(SPI_SETSTICKYKEYS, sizeof sk, &sk, SPIF_SENDCHANGE);
     Log(L"⌨ Сброс ввода: повтор клавиш, буферы ввода, залипание/фильтрация, Alt+Shift, csrss");
     return n;
+}
+
+// ------------------------------------------------------------ подключение к интернету
+std::vector<NetConn> ActiveConnections() {
+    std::vector<NetConn> r;
+    ULONG len = 15000; std::vector<BYTE> buf(len);
+    auto aa = (IP_ADAPTER_ADDRESSES*)buf.data();
+    ULONG fl = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_INCLUDE_GATEWAYS;
+    if (GetAdaptersAddresses(AF_UNSPEC, fl, nullptr, aa, &len) == ERROR_BUFFER_OVERFLOW) { buf.resize(len); aa = (IP_ADAPTER_ADDRESSES*)buf.data(); }
+    if (GetAdaptersAddresses(AF_UNSPEC, fl, nullptr, aa, &len) != NO_ERROR) return r;
+    for (auto a = aa; a; a = a->Next) {
+        // только адаптеры с выходом в сеть (есть шлюз); VPN и виртуальные помечаем отдельно
+        if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK || !a->FirstGatewayAddress) continue;
+        NetConn c;
+        c.name = a->Description ? a->Description : L"";
+        c.alias = a->FriendlyName ? a->FriendlyName : L"";
+        c.wifi = a->IfType == IF_TYPE_IEEE80211;
+        c.ethernet = a->IfType == IF_TYPE_ETHERNET_CSMACD;
+        std::wstring low = c.name; for (auto& ch : low) ch = towlower(ch);
+        for (auto w : { L"virtual", L"vpn", L"tap-", L"wireguard", L"hyper-v", L"vmware", L"virtualbox", L"tunnel", L"zerotier", L"radmin", L"hamachi", L"wintun", L"openvpn" })
+            if (low.find(w) != std::wstring::npos) c.virt = true;
+        c.speed = (std::max)(a->TransmitLinkSpeed, a->ReceiveLinkSpeed);
+        if (c.speed == (ULONG64)-1) c.speed = 0;
+        r.push_back(c);
+    }
+    // сначала настоящие адаптеры
+    std::stable_sort(r.begin(), r.end(), [](const NetConn& a, const NetConn& b) { return a.virt < b.virt; });
+    return r;
+}
+
+// пинг и разброс (джиттер) до узла
+static void PingStats(const wchar_t* ip, int count, int& avg, int& jitter, int& loss) {
+    avg = jitter = -1; loss = 0;
+    HANDLE ic = IcmpCreateFile(); if (ic == INVALID_HANDLE_VALUE) return;
+    IN_ADDR a; InetPtonW(AF_INET, ip, &a);
+    char data[32] = "FullOptimizer"; BYTE reply[sizeof(ICMP_ECHO_REPLY) + 64];
+    std::vector<int> t;
+    for (int k = 0; k < count; k++) {
+        if (IcmpSendEcho(ic, a.S_un.S_addr, data, sizeof data, nullptr, reply, sizeof reply, 1000) && ((ICMP_ECHO_REPLY*)reply)->Status == IP_SUCCESS)
+            t.push_back((int)((ICMP_ECHO_REPLY*)reply)->RoundTripTime);
+        else loss++;
+        Sleep(60);
+    }
+    IcmpCloseHandle(ic);
+    loss = count ? loss * 100 / count : 0;
+    if (t.empty()) return;
+    int s = 0; for (int v : t) s += v; avg = s / (int)t.size();
+    int j = 0; for (size_t i = 1; i < t.size(); i++) j += abs(t[i] - t[i - 1]);
+    jitter = t.size() > 1 ? j / (int)(t.size() - 1) : 0;
+}
+
+// Тест скорости: скачиваем до 25 МБ с сервера Cloudflare (не дольше 12 секунд).
+// Никаких данных о пользователе не отправляется — обычная загрузка файла.
+SpeedResult SpeedTest(std::function<void(double mbps, int pct)> progress) {
+    SpeedResult res;
+    PingStats(L"1.1.1.1", 12, res.ping, res.jitter, res.loss);
+    HINTERNET s = WinHttpOpen(L"FullOptimizer", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!s) { res.err = L"WinHTTP недоступен"; return res; }
+    WinHttpSetTimeouts(s, 5000, 5000, 5000, 8000);
+    HINTERNET c = WinHttpConnect(s, L"speed.cloudflare.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET q = c ? WinHttpOpenRequest(c, L"GET", L"/__down?bytes=25000000", nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+    if (!q || !WinHttpSendRequest(q, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) || !WinHttpReceiveResponse(q, nullptr)) {
+        res.err = L"Сервер теста скорости не отвечает — проверьте подключение";
+    } else {
+        std::vector<char> buf(256 * 1024);
+        uint64_t total = 0; ULONGLONG t0 = GetTickCount64(), tStart = 0; uint64_t startBytes = 0;
+        for (;;) {
+            DWORD n = 0;
+            if (!WinHttpReadData(q, buf.data(), (DWORD)buf.size(), &n) || !n) break;
+            total += n;
+            ULONGLONG now = GetTickCount64();
+            if (!tStart && now - t0 > 700) { tStart = now; startBytes = total; }   // первые 0.7 с — разгон соединения, не считаем
+            if (tStart && now > tStart) {
+                res.mbps = (double)(total - startBytes) * 8.0 / 1e6 / ((now - tStart) / 1000.0);
+                if (progress) progress(res.mbps, (int)(std::min<uint64_t>)(100, total * 100 / 25000000));
+            }
+            if (now - t0 > 12000) break;
+        }
+        if (!tStart) {   // файл скачался меньше чем за 0.7 с — очень быстрый канал
+            double sec = (std::max<ULONGLONG>)(1, GetTickCount64() - t0) / 1000.0;
+            res.mbps = total * 8.0 / 1e6 / sec;
+        }
+        res.mb = total / 1e6;
+        if (total < 1000000) { res.err = L"Загрузка прервалась"; res.mbps = 0; }
+    }
+    if (q) WinHttpCloseHandle(q);
+    if (c) WinHttpCloseHandle(c);
+    WinHttpCloseHandle(s);
+    return res;
+}
+int FastestDns(const std::vector<int>& lat) {
+    int best = -1;
+    for (int i = 1; i < (int)lat.size(); i++) if (lat[i] >= 0 && (best < 0 || lat[i] < lat[best])) best = i;
+    return best;
 }

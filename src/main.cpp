@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <fstream>
 #include <set>
+#include <map>
 
 using namespace ui;
 
@@ -23,7 +24,7 @@ static const float X0 = SIDEW + 36, Y0 = TOPH + 6;
 static float W = BASE_W, H = BASE_H, X1 = W - 36, CW = X1 - X0, Y1 = H - 26;
 static void SetLogicalSize(float w, float h) { W = w; H = h; X1 = W - 36; CW = X1 - X0; Y1 = H - 26; }
 
-enum Page { P_HOME, P_SCAN, P_GAMES, P_FORTNITE, P_CAT0, P_CLEAN = P_CAT0 + CAT_COUNT, P_STARTUP, P_INSTALL, P_TOOLS, P_DIAG, P_THEME, P_LOG, P_INFO, P_COUNT };
+enum Page { P_HOME, P_SCAN, P_GAMES, P_FORTNITE, P_CAT0, P_CLEAN = P_CAT0 + CAT_COUNT, P_STARTUP, P_INSTALL, P_TOOLS, P_DIAG, P_THEME, P_LOG, P_INFO, P_NET, P_PROBLEMS, P_COUNT };
 static std::atomic<int> g_winget{ -1 };   // -1 проверяем, 0 нет winget, 1 работает
 static int g_page = P_SCAN;
 
@@ -44,12 +45,36 @@ static std::vector<StartupItem> g_pendStartup;
 
 // ---- найденные игры для «Игрового буста»
 static std::vector<GameInfo> g_games;
-static std::vector<char> g_gameBoost;
-static void RefreshGames(bool redetect) {
-    if (redetect) g_games = DetectGames();
-    g_gameBoost.assign(g_games.size(), 0);
-    for (size_t i = 0; i < g_games.size(); i++)
-        if (!g_games[i].exe.empty()) g_gameBoost[i] = TweakIsApplied(GameBoostTweak(g_games[i])) ? 1 : 0;
+static std::vector<char> g_gameBoost, g_gameCfg;   // g_gameCfg: 0 — настроек нет, 1 — можно применить, 2 — применено
+static std::vector<GameInfo> g_pendGames;          // результат фонового поиска
+static std::vector<Problem> g_problems, g_pendProblems;   // «Возможные проблемы»
+static bool g_pendProbReady = false, g_problemsChecked = false;
+static void FindProblemsWork() {
+    auto found = DetectProblems();
+    std::lock_guard<std::mutex> lk(g_pendMx);
+    g_pendProblems = found; g_pendProbReady = true;
+}
+static void TakeProblems() {
+    std::lock_guard<std::mutex> lk(g_pendMx);
+    if (g_pendProbReady) { g_problems = g_pendProblems; g_pendProbReady = false; g_problemsChecked = true; }
+}
+static bool g_pendGamesReady = false;
+static void RefreshGames() {                       // папки игр обходит DetectGames() в фоне, здесь только состояние
+    {
+        std::lock_guard<std::mutex> lk(g_pendMx);
+        if (g_pendGamesReady) { g_games = g_pendGames; g_pendGamesReady = false; SetMatchGames(g_games); }
+    }
+    g_gameBoost.assign(g_games.size(), 0); g_gameCfg.assign(g_games.size(), 0);
+    for (size_t i = 0; i < g_games.size(); i++) {
+        auto& g = g_games[i];
+        if (!g.exe.empty()) g_gameBoost[i] = TweakIsApplied(GameBoostTweak(g)) ? 1 : 0;
+        if (g.cfg != GCFG_NONE && g.cfg != GCFG_FORTNITE && GameCfgAvailable(g)) g_gameCfg[i] = GameCfgApplied(g) ? 2 : 1;
+    }
+}
+static void FindGamesWork() {
+    auto found = DetectGames();
+    std::lock_guard<std::mutex> lk(g_pendMx);
+    g_pendGames = found; g_pendGamesReady = true;
 }
 
 // ---- режим и онбординг
@@ -87,6 +112,37 @@ static void StartTask(const std::wstring& text, std::function<void()> fn) {
 
 struct Modal { bool open = false; std::wstring title, text, yes; bool danger = false; std::function<void()> onYes; };
 static Modal g_modal;
+static void ShowToast(const std::wstring& text, int kind = 0);
+
+// ============================================================ выбор твиков: сначала отмечаем, потом «Применить» слева внизу
+static std::map<int, bool> g_sel;          // твик → каким он должен стать после «Применить»
+static std::set<int> g_selRunning;         // что применяется прямо сейчас (для индикатора)
+static bool SelTarget(int i) { auto it = g_sel.find(i); return it != g_sel.end() ? it->second : Tweaks()[i].applied; }
+static void SelSet(int i, bool on) { if (Tweaks()[i].applied == on) g_sel.erase(i); else g_sel[i] = on; }
+static int SelInCat(int cat) { int n = 0; for (auto& s : g_sel) if (Tweaks()[s.first].cat == cat) n++; return n; }
+static void ApplySelection() {
+    if (g_sel.empty() || g_busy) return;
+    std::vector<std::pair<int, bool>> l(g_sel.begin(), g_sel.end());
+    g_selRunning.clear(); for (auto& s : l) g_selRunning.insert(s.first);
+    g_sel.clear();
+    StartTask(L"Применяю выбранное…", [l] {
+        g_progTot = (int)l.size(); int a = 0, r = 0;
+        for (auto& s : l) {
+            Tweak& tw = Tweaks()[s.first];
+            SetBusyText((s.second ? L"Применяю: " : L"Откатываю: ") + tw.title);
+            Log((s.second ? L"→ " : L"↺ ") + tw.title);
+            if (s.second) { ApplyTweak(tw); if (tw.reboot) g_needReboot = true; a++; } else { RevertTweak(tw); r++; }
+            g_progCur++;
+        }
+        Log(r ? Fmt(L"✔ Готово: включено %d, выключено %d", a, r) : Fmt(L"✔ Готово: применено твиков — %d", a));
+    });
+}
+// выбрать список твиков; возвращает, сколько добавлено
+static int SelectMany(const std::vector<int>& l) { int n = 0; for (int i : l) if (!SelTarget(i)) { SelSet(i, true); n++; } return n; }
+static void SelectedToast(int n) {
+    if (n) ShowToast(Fmt(L"Выбрано %d — нажмите «Применить» слева внизу", n), 1);
+    else ShowToast(L"Рекомендуемые твики уже включены", 1);
+}
 static void Confirm(const std::wstring& title, const std::wstring& text, const std::wstring& yes, std::function<void()> fn, bool danger = false) {
     g_modal.open = true; g_modal.title = title; g_modal.text = text; g_modal.yes = yes; g_modal.onYes = fn; g_modal.danger = danger;
 }
@@ -188,7 +244,7 @@ static void ScanWork(bool slow) {
     for (auto& t : Tweaks()) if (t.cat == CAT_APPS && t.available && !t.applied) r.bloat.push_back(t.title.substr(t.title.find(L' ') + 1));
     step(4); auto su = EnumStartup();
     step(5); for (auto& c : Cleaners()) { int64_t s = MeasureCleaner(c); if (c.sel && s > 0) r.junk += s; }
-    step(6); FortniteInfo fi = FortniteScan();
+    step(6); FortniteInfo fi = FortniteScan(); FindGamesWork(); FindProblemsWork();
     step(7);
     SYSTEMTIME st; GetLocalTime(&st);
     r.when = Fmt(L"%02d.%02d.%04d в %02d:%02d", st.wDay, st.wMonth, st.wYear, st.wHour, st.wMinute);
@@ -208,7 +264,7 @@ static void AddFortniteTip() {
     if (!g_fn.iniFound) return;
     if (!g_fn.perfMode)
         Sys().tips.insert(Sys().tips.begin(), { 2, L"Fortnite работает на " + g_fn.mode + L" — режим производительности обычно даёт в 2–3 раза больше FPS. Откройте «Fortnite буст»." });
-    else if (g_fn.fpsCapped || g_fn.vsync)
+    else if ((g_fn.fpsCapped && !g_fn.lateGame) || g_fn.vsync)   // в профиле Late Game лимит стоит намеренно
         Sys().tips.insert(Sys().tips.begin(), { 1, L"В Fortnite включён лимит FPS или VSync — FPS упирается в него." });
 }
 static void StartScan() {
@@ -276,7 +332,8 @@ static void DrawSidebar() {
 
     float y = 86;
     const float st = 33;
-    BeginScroll(Id(L"sidescroll"), Rc(0, 82, SIDEW - 2, H - 82 - 64));   // при низком окне меню прокручивается
+    float selH = g_sel.empty() ? 0.f : 108.f;   // место под панель «Применить»
+    BeginScroll(Id(L"sidescroll"), Rc(0, 82, SIDEW - 2, H - 82 - 64 - selH));   // при низком окне меню прокручивается
     if (g_navSelY >= 0) {   // подсветка выбранного пункта плавно переезжает
         float py = Anim(Id(L"navpill"), g_navSelY, 15.f);
         Fill(Rc(12, py, SIDEW - 24, 31), Mix(C(CARD2), C(ACC1), 0.12f), 9);
@@ -284,6 +341,7 @@ static void DrawSidebar() {
     }
     NavItem(P_HOME, L"\xE80F", L"Главная", y); y += st;
     NavItem(P_SCAN, L"\xE721", L"Сканирование", y, g_scanning ? L"…" : L""); y += st;
+    NavItem(P_PROBLEMS, L"\xE7BA", L"Возможные проблемы", y, !g_problemsChecked ? L"…" : g_problems.empty() ? L"" : std::to_wstring(g_problems.size())); y += st;
     NavItem(P_GAMES, L"\xE7FC", L"Игровой буст", y, std::to_wstring(g_games.size())); y += st + 4;
     if (g_page == P_FORTNITE) g_navSelY = 86 + st * 2;   // Fortnite — подстраница «Игрового буста»
     SectionLabel(L"ТВИКИ", y); y += 24;
@@ -291,7 +349,10 @@ static void DrawSidebar() {
         if (g_mode == 1 && c == CAT_EXPERT) continue;   // новичку экспериментальные не показываем
         int tot = 0, ap = 0;
         for (auto& t : Tweaks()) if (t.cat == c && t.available) { tot++; if (t.applied) ap++; }
-        NavItem(P_CAT0 + c, CategoryIcon(c), CategoryName(c), y, Fmt(L"%d/%d", ap, tot)); y += st;
+        std::wstring cnt = SelInCat(c) ? L"●" : Fmt(L"%d/%d", ap, tot);   // ● — в разделе есть выбранные, но не применённые твики
+        if (c == CAT_NET) NavItem(P_NET, CategoryIcon(c), L"Интернет", y, cnt);
+        else NavItem(P_CAT0 + c, CategoryIcon(c), CategoryName(c), y, cnt);
+        y += st;
     }
     y += 4; SectionLabel(L"СИСТЕМА", y); y += 24;
     NavItem(P_CLEAN, L"\xE74D", L"Очистка", y); y += st;
@@ -306,6 +367,17 @@ static void DrawSidebar() {
     NavItem(P_LOG, L"\xE8A5", L"Журнал", y); y += st;
     NavItem(P_INFO, L"\xE946", L"Важно знать", y);
     EndScroll(y + 31);
+    if (!g_sel.empty()) {   // выбранные твики ждут применения
+        int on = 0, off = 0; for (auto& s : g_sel) (s.second ? on : off)++;
+        float a = AnimFrom(Id(L"selpanel"), 0.f, 1.f, 14.f);
+        R pr = Rc(14, H - 54 - 10 - 96 + (1 - a) * 20, SIDEW - 28, 96);
+        Fill(pr, Mix(C(CARD), C(ACC1), 0.14f), 12); Stroke(pr, Mix(C(BORDER), C(ACC1), 0.7f), 12);
+        Text(Fmt(L"Выбрано твиков: %d", (int)g_sel.size()), Rc(pr.left + 14, pr.top + 10, SIDEW - 56, 22), 13.5f, C(TEXT), 700, AL_LEFT, true);
+        Text(off ? Fmt(L"включить %d · выключить %d", on, off) : Fmt(L"будет включено: %d", on), Rc(pr.left + 14, pr.top + 31, SIDEW - 56, 18), 11.5f, C(MUTED), 500, AL_LEFT, true);
+        float bw = SIDEW - 28 - 28 - 46;
+        if (Button(Id(L"selapply"), Rc(pr.left + 14, pr.top + 54, bw, 32), L"Применить", BTN_PRIMARY, !g_busy, L"\xE73E", 13)) ApplySelection();
+        if (Button(Id(L"selclear"), Rc(pr.right - 14 - 40, pr.top + 54, 40, 32), L"", BTN_GHOST, !g_busy, L"\xE711", 12)) { g_sel.clear(); ShowToast(L"Выбор снят", 1); }
+    }
     R mr = Rc(14, H - 54, SIDEW - 28, 38);
     uint64_t mid = Id(L"modesw");
     bool mc = Clickable(mid, mr);
@@ -466,6 +538,45 @@ static void PageHome() {
     EndScroll(y);
 }
 
+// ============================================================ строка твика (категории и «Интернет»)
+static float DrawTweakRow(int i, float y, float cw) {
+    Tweak& t = Tweaks()[i];
+    float descW = cw - 40 - 90;
+    float dh = TextH(t.desc, descW, 12.5f);
+    float h = 18 + 22 + 6 + dh + 18;
+    R r = Rc(X0, y, cw, h);
+    uint64_t id = Id(L"tw", i);
+    bool enabled = t.available && !g_busy;
+    bool click = enabled && Clickable(id, r);
+    float hv = enabled ? std::min(HoverAnim(id, r), 1.f) : 0.f;
+    bool pend = g_sel.count(i) > 0;
+    Card(r, hv);
+    if (pend) Stroke(r, Mix(C(BORDER), C(ACC1), 0.85f), 14);
+    float op = t.available ? 1.f : 0.45f;
+
+    // бейджи справа от заголовка
+    std::vector<std::pair<std::wstring, std::pair<uint32_t, uint32_t>>> badges;
+    if (pend) badges.push_back({ g_sel[i] ? L"будет включено" : L"будет выключено", { 0xFFFFFF, 0x4B3FC4 } });
+    if (!t.available) badges.push_back({ L"недоступно", { 0x8A90A2, 0x262B38 } });
+    if (IsRecommended(t) && t.available) badges.push_back({ L"рекомендуется", { 0xB3A2FF, 0x2A2358 } });
+    if (t.risk == RISK_MED) badges.push_back({ L"умеренно", { 0xFFC46B, 0x3A2E16 } });
+    if (t.risk == RISK_HIGH) badges.push_back({ L"осторожно", { 0xFF8DA0, 0x3E1C26 } });
+    if (t.reboot) badges.push_back({ L"перезагрузка", { 0x8FD9FF, 0x16303E } });
+    if (t.desktopOnly && Sys().laptop) badges.push_back({ L"для ПК", { 0x8A90A2, 0x262B38 } });
+    float bw = 0; for (auto& b : badges) bw += TextW(b.first, 11, 600) + 14 + 6;
+    float titleW = std::min(TextW(t.title, 14.5f, 600) + 4, cw - 40 - 90 - bw);
+    Text(t.title, Rc(X0 + 20, y + 16, titleW, 24), 14.5f, C(TEXT, op), 600, AL_LEFT, true);
+    float bxx = X0 + 20 + titleW + 10;
+    for (auto& b : badges) bxx += Badge(bxx, y + 18, b.first, C(b.second.first), C(b.second.second)) + 6;
+    Text(t.desc, Rc(X0 + 20, y + 44, descW, dh + 2), 12.5f, C(MUTED, op), 400, AL_LEFT, false, true);
+
+    R tr = Rc(X0 + cw - 20 - 48, y + h / 2 - 13, 48, 26);
+    if (g_busy && g_selRunning.count(i)) Spinner(tr.left + 24, tr.top + 13, 9);
+    else DrawToggle(id, tr, SelTarget(i), t.available, hv);
+    if (click) SelSet(i, !SelTarget(i));
+    return h + 10;
+}
+
 // ============================================================ категория твиков
 static void PageCategory(int cat) {
     float y = PageHeader(CategoryName(cat), CategoryDesc(cat));
@@ -480,94 +591,60 @@ static void PageCategory(int cat) {
     if (Button(Id(L"catrev", cat), Rc(bx, Y0 + 8, w1, 38), L"Откатить", BTN_GHOST, !g_busy, L"\xE7A7")) {
         std::vector<int> l; for (int i : idx) if (BackupHas(L"T", Tweaks()[i].id) && !Tweaks()[i].manualRevert) l.push_back(i);
         if (l.empty()) Log(L"В этой категории нет изменений для отката");
-        else StartTask(L"Откат…", [l] { ApplyList(l, false); });
+        else Confirm(L"Откатить категорию «" + std::wstring(CategoryName(cat)) + L"»?", Fmt(L"Твиков с изменениями: %d. Они вернутся к значениям, которые были до программы.", (int)l.size()),
+                     L"Откатить", [l] { for (int i : l) g_sel.erase(i); StartTask(L"Откат…", [l] { ApplyList(l, false); }); });
     }
-    float w2 = ButtonW(L"Применить рекомендуемые", L"\xE73E");
+    float w2 = ButtonW(L"Выбрать рекомендуемые", L"\xE73E");
     bx -= w2 + 8;
-    if (Button(Id(L"catrec", cat), Rc(bx, Y0 + 8, w2, 38), L"Применить рекомендуемые", BTN_PRIMARY, !g_busy, L"\xE73E")) {
-        std::vector<int> l; for (int i : idx) { auto& t = Tweaks()[i]; if (IsRecommended(t) && t.available && !t.applied) l.push_back(i); }
-        if (l.empty()) Log(L"Все рекомендуемые твики категории уже применены");
-        else StartTask(L"Применяю…", [l] { ApplyList(l, true); });
+    if (Button(Id(L"catrec", cat), Rc(bx, Y0 + 8, w2, 38), L"Выбрать рекомендуемые", BTN_PRIMARY, !g_busy, L"\xE73E")) {
+        std::vector<int> l; for (int i : idx) { auto& t = Tweaks()[i]; if (IsRecommended(t) && t.available) l.push_back(i); }
+        SelectedToast(SelectMany(l));
     }
-    Text(Fmt(L"Включено %d из %d", ap, tot), Rc(bx - 220, Y0 + 8, 208, 38), 12.5f, C(MUTED), 500, AL_RIGHT, true);
+    int pend = SelInCat(cat);
+    Text(pend ? Fmt(L"Включено %d из %d · выбрано %d", ap, tot, pend) : Fmt(L"Включено %d из %d", ap, tot), Rc(bx - 260, Y0 + 8, 248, 38), 12.5f, C(MUTED), 500, AL_RIGHT, true);
 
     BeginScroll(Id(L"scroll", P_CAT0 + cat), Rc(X0 - 4, y, CW + 12, Y1 - y));
     float cw = CW;
-    if (cat == CAT_EXPERT || cat == CAT_APPS) {
+    {
         const wchar_t* note = cat == CAT_EXPERT
             ? L"Эти твики — то, что продают в платных «твик-паках». Польза многих спорна, а часть снижает безопасность системы. Включайте по одному, перезагружайтесь и сравнивайте FPS замером. Не входят в «Полную оптимизацию»."
-            : L"Включённый переключатель = приложение удалено. Удаление выполняется для текущего пользователя; вернуть приложение можно из Microsoft Store (выключение переключателя откроет его). Не входит в «Полную оптимизацию».";
+            : cat == CAT_APPS ? L"Включённый переключатель = приложение удалено. Удаление выполняется для текущего пользователя; вернуть приложение можно из Microsoft Store (выключение переключателя откроет его). Не входит в «Полную оптимизацию»."
+            : L"Отметьте нужные твики переключателями — они применятся только после кнопки «Применить» слева внизу. Выбор сохраняется при переходе между разделами.";
+        bool warn = cat == CAT_EXPERT;
         float nh = TextH(note, cw - 76, 12.5f) + 28;
         R nr = Rc(X0, y, cw, nh);
-        Fill(nr, C(cat == CAT_EXPERT ? 0x2A2314 : 0x15253A), 14);
-        Stroke(nr, C(cat == CAT_EXPERT ? 0x4A3B1C : 0x1F3A5A), 14);
-        Text(cat == CAT_EXPERT ? L"\xE7BA" : L"\xE946", Rc(X0 + 20, y + 14, 20, 20), 15, C(cat == CAT_EXPERT ? YELLOW : BLUE), 400, AL_LEFT, true, false, F_ICON);
+        Fill(nr, C(warn ? 0x2A2314 : 0x15253A), 14);
+        Stroke(nr, C(warn ? 0x4A3B1C : 0x1F3A5A), 14);
+        Text(warn ? L"\xE7BA" : L"\xE946", Rc(X0 + 20, y + 14, 20, 20), 15, C(warn ? YELLOW : BLUE), 400, AL_LEFT, true, false, F_ICON);
         Text(note, Rc(X0 + 52, y + 14, cw - 76, nh), 12.5f, C(0xE0D6C0), 400, AL_LEFT, false, true);
         y += nh + 12;
     }
-    for (int i : idx) {
-        Tweak& t = Tweaks()[i];
-        float descW = cw - 40 - 90;
-        float dh = TextH(t.desc, descW, 12.5f);
-        float h = 18 + 22 + 6 + dh + 18;
-        R r = Rc(X0, y, cw, h);
-        uint64_t id = Id(L"tw", i);
-        bool enabled = t.available && !g_busy;
-        bool click = enabled && Clickable(id, r);
-        float hv = enabled ? std::min(HoverAnim(id, r), 1.f) : 0.f;
-        Card(r, hv);
-        float op = t.available ? 1.f : 0.45f;
-
-        // бейджи справа от заголовка
-        std::vector<std::pair<std::wstring, std::pair<uint32_t, uint32_t>>> badges;
-        if (!t.available) badges.push_back({ L"недоступно", { 0x8A90A2, 0x262B38 } });
-        if (IsRecommended(t) && t.available) badges.push_back({ L"рекомендуется", { 0xB3A2FF, 0x2A2358 } });
-        if (t.risk == RISK_MED) badges.push_back({ L"умеренно", { 0xFFC46B, 0x3A2E16 } });
-        if (t.risk == RISK_HIGH) badges.push_back({ L"осторожно", { 0xFF8DA0, 0x3E1C26 } });
-        if (t.reboot) badges.push_back({ L"перезагрузка", { 0x8FD9FF, 0x16303E } });
-        if (t.desktopOnly && Sys().laptop) badges.push_back({ L"для ПК", { 0x8A90A2, 0x262B38 } });
-        float bw = 0; for (auto& b : badges) bw += TextW(b.first, 11, 600) + 14 + 6;
-        float titleW = std::min(TextW(t.title, 14.5f, 600) + 4, cw - 40 - 90 - bw);
-        Text(t.title, Rc(X0 + 20, y + 16, titleW, 24), 14.5f, C(TEXT, op), 600, AL_LEFT, true);
-        float bxx = X0 + 20 + titleW + 10;
-        for (auto& b : badges) bxx += Badge(bxx, y + 18, b.first, C(b.second.first), C(b.second.second)) + 6;
-        Text(t.desc, Rc(X0 + 20, y + 44, descW, dh + 2), 12.5f, C(MUTED, op), 400, AL_LEFT, false, true);
-
-        R tr = Rc(X0 + cw - 20 - 48, y + h / 2 - 13, 48, 26);
-        if (g_busy && g_pendingTweak == i) Spinner(tr.left + 24, tr.top + 13, 9);
-        else DrawToggle(id, tr, t.applied, t.available, hv);
-
-        if (click) {
-            bool target = !t.applied;
-            g_pendingTweak = i;
-            t.applied = target;
-            StartTask((target ? L"Применяю: " : L"Откатываю: ") + t.title, [i, target] {
-                Tweak& tw = Tweaks()[i];
-                Log((target ? L"→ " : L"↺ ") + tw.title);
-                if (target) { ApplyTweak(tw); if (tw.reboot) g_needReboot = true; } else RevertTweak(tw);
-            });
-        }
-        y += h + 10;
-    }
+    for (int i : idx) y += DrawTweakRow(i, y, cw);
     EndScroll(y);
 }
 
 // ============================================================ очистка
+static bool IsPersonalCleaner(const Cleaner& c) { return c.special == 1 || c.title.find(L"недавних") != std::wstring::npos; }   // корзина и история — не мусор
 static void PageClean() {
     float y = PageHeader(L"Очистка", L"Сначала «Анализ» — покажет, сколько места занимает мусор");
     int64_t total = 0; bool measured = false;
     for (auto& c : Cleaners()) if (c.sel && c.size > 0) { total += c.size; measured = true; }
-    float w1 = ButtonW(L"Очистить", L"\xE74D"), w2 = ButtonW(L"Анализ", L"\xE721");
+    float w1 = ButtonW(L"Очистить", L"\xE74D"), w2 = ButtonW(L"Анализ", L"\xE721"), w3 = ButtonW(L"Глубокая очистка", L"\xE81E");
     if (Button(Id(L"clean"), Rc(X1 - w1, Y0 + 8, w1, 38), L"Очистить", BTN_PRIMARY, !g_busy, L"\xE74D")) DoClean();
     if (Button(Id(L"analyze"), Rc(X1 - w1 - 8 - w2, Y0 + 8, w2, 38), L"Анализ", BTN_SECONDARY, !g_busy, L"\xE721")) DoAnalyze();
-    float tx = X1 - w1 - w2 - 16 - 210;
-    Text(L"МОЖНО ОСВОБОДИТЬ", Rc(tx, Y0 + 4, 198, 18), 10.5f, C(DIM), 700, AL_RIGHT, true);
-    Text(measured ? FormatSize(total) : L"—", Rc(tx, Y0 + 20, 198, 30), 21, C(BLUE), 700, AL_RIGHT, true);
+    if (Button(Id(L"deepclean"), Rc(X1 - w1 - w2 - 16 - w3, Y0 + 8, w3, 38), L"Глубокая очистка", BTN_SECONDARY, !g_busy, L"\xE81E"))
+        Confirm(L"Глубокая очистка",
+                L"Будут очищены все разделы, кроме корзины и списка недавних документов: временные файлы, кэши браузеров, игр и шейдеров, остатки обновлений и старой Windows (Windows.old), хранилище компонентов WinSxS.\n\n"
+                L"Это займёт 10–40 минут, компьютером можно пользоваться. Ваши файлы, пароли, сохранения игр и настройки не удаляются. После очистки Windows.old откатиться на прошлую версию Windows будет нельзя.\n\nЗакройте браузеры и лаунчеры игр.",
+                L"Начать", [] { for (auto& c : Cleaners()) if (!IsPersonalCleaner(c)) c.sel = true; DoClean(); });
+    float tx = X1 - w1 - w2 - w3 - 24 - 190;
+    Text(L"МОЖНО ОСВОБОДИТЬ", Rc(tx, Y0 + 4, 178, 18), 10.5f, C(DIM), 700, AL_RIGHT, true);
+    Text(measured ? FormatSize(total) : L"—", Rc(tx, Y0 + 20, 178, 30), 21, C(BLUE), 700, AL_RIGHT, true);
 
     BeginScroll(Id(L"scroll", P_CLEAN), Rc(X0 - 4, y, CW + 12, Y1 - y));
-    for (int i = 0; i < (int)Cleaners().size(); i++) {
+    auto row = [&](int i) {
         Cleaner& c = Cleaners()[i];
-        float h = 66;
+        float dh = TextH(c.desc, CW - 300, 12), h = std::max(66.f, 40 + dh + 14);
         R r = Rc(X0, y, CW, h);
         uint64_t id = Id(L"cl", i);
         bool click = !g_busy && Clickable(id, r);
@@ -575,13 +652,30 @@ static void PageClean() {
         Card(r, hv);
         DrawToggle(id, Rc(X0 + 20, y + h / 2 - 13, 48, 26), c.sel, !g_busy, hv);
         Text(c.title, Rc(X0 + 86, y + 12, CW - 300, 22), 14, C(TEXT), 600, AL_LEFT, true);
-        Text(c.desc, Rc(X0 + 86, y + 34, CW - 300, 20), 12, C(MUTED), 400, AL_LEFT, true);
-        std::wstring sz = c.special == 2 ? L"" : c.size >= 0 ? FormatSize(c.size) : L"—";
-        if (g_analyzing && c.size < 0 && c.special != 2) Spinner(X0 + CW - 34, y + h / 2, 7);
-        else Text(sz, Rc(X0 + CW - 200, y, 180, h), 14, c.size > 0 ? C(BLUE) : C(DIM), 700, AL_RIGHT, true);
+        Text(c.desc, Rc(X0 + 86, y + 34, CW - 300, dh + 2), 12, C(MUTED), 400, AL_LEFT, false, true);
+        bool noSize = c.special == 2 || c.special == 4;
+        std::wstring sz = noSize ? (c.special == 4 ? L"размер узнаем после" : L"") : c.size >= 0 ? FormatSize(c.size) : L"—";
+        if (g_analyzing && c.size < 0 && !noSize) Spinner(X0 + CW - 34, y + h / 2, 7);
+        else Text(sz, Rc(X0 + CW - 200, y, 180, h), noSize ? 12.f : 14.f, c.size > 0 ? C(BLUE) : C(DIM), noSize ? 500 : 700, AL_RIGHT, true);
         if (click) c.sel = !c.sel;
         y += h + 8;
+    };
+    for (int i = 0; i < (int)Cleaners().size(); i++) if (!Cleaners()[i].deep) row(i);
+    // --- глубокая очистка
+    y += 14;
+    Text(L"ГЛУБОКАЯ ОЧИСТКА", Rc(X0 + 4, y, 400, 20), 11, C(DIM), 700, AL_LEFT, true);
+    y += 26;
+    {
+        const wchar_t* note = L"Разделы, которые освобождают больше всего места, но работают дольше: остатки обновлений и старой Windows, хранилище компонентов, кэши шейдеров и игр. "
+                              L"Используются встроенные средства Windows («Очистка диска» и DISM) — система и программы продолжают работать как раньше.";
+        float nh = TextH(note, CW - 76, 12.5f) + 28;
+        R nr = Rc(X0, y, CW, nh);
+        Fill(nr, C(0x15253A), 14); Stroke(nr, C(0x1F3A5A), 14);
+        Text(L"\xE946", Rc(X0 + 20, y + 14, 20, 20), 15, C(BLUE), 400, AL_LEFT, true, false, F_ICON);
+        Text(note, Rc(X0 + 52, y + 14, CW - 76, nh), 12.5f, C(0xD5D8E2), 400, AL_LEFT, false, true);
+        y += nh + 10;
     }
+    for (int i = 0; i < (int)Cleaners().size(); i++) if (Cleaners()[i].deep) row(i);
     EndScroll(y);
 }
 
@@ -623,7 +717,7 @@ static void PageStartup() {
 struct Toast { std::wstring text; int kind; ULONGLONG t0; int id; };
 static std::vector<Toast> g_toasts;
 static int g_toastSeq = 0;
-static void ShowToast(const std::wstring& text, int kind = 0) {   // 0 — успех, 1 — инфо, 2 — ошибка
+static void ShowToast(const std::wstring& text, int kind) {   // 0 — успех, 1 — инфо, 2 — ошибка
     if (text.empty()) return;
     g_toasts.push_back({ text, kind, GetTickCount64(), ++g_toastSeq });
     if (g_toasts.size() > 3) g_toasts.erase(g_toasts.begin());
@@ -656,7 +750,7 @@ static void DrawToasts() {
 
 // ============================================================ магазин программ (winget)
 // g_search объявлен выше
-static bool g_searchFocus = false;
+static bool g_searchFocus = false, g_keepFocus = false;   // g_keepFocus: страницу сменил Ctrl+F
 static R g_searchRect{};
 static int g_storeFilter = -1;   // -1 все, -2 выбранные, -3 установленные, -4 обновления, 0.. — группа
 static std::wstring LowerW(std::wstring s) { if (!s.empty()) CharLowerBuffW(&s[0], (DWORD)s.size()); return s; }
@@ -1171,6 +1265,7 @@ static void SaveToolOpt(const wchar_t* name, bool on) { RegWriteDword(HKEY_CURRE
 static bool LoadToolOpt(const wchar_t* name) { DWORD v = 0; RegReadDword(HKEY_CURRENT_USER, L"Software\\PCOptimizer", name, v); return v != 0; }
 static void ApplySavedToolOpts() {
     if (LoadToolOpt(L"AutoRam")) SetAutoRam(true);
+    if (LoadToolOpt(L"MatchMode")) SetMatchMode(true);
     if (LoadToolOpt(L"TimerRes")) SetTimerResHold(true);
 }
 static bool ToolOn(int a) { return a == TA_AUTORAM ? AutoRamEnabled() : a == TA_TIMER ? TimerResHeld() : false; }
@@ -1692,8 +1787,38 @@ static void PageScan() {
     EndScroll(y);
 }
 
-// ============================================================ Fortnite буст
+// ============================================================ режим матча: карточка на страницах игр
+static float MatchCard(float y) {
+    std::wstring game = MatchGame(); int low = MatchLowered();
+    std::wstring d = !game.empty() ? Fmt(L"Сейчас запущена %s: приоритет понижен у фоновых процессов — %d. Вернётся, когда вы выйдете из игры.", game.c_str(), low)
+                                   : L"Пока запущена игра из списка, браузеры, лаунчеры, Wallpaper Engine, облака и торренты получают пониженный приоритет, чтобы не отбирать процессор у игры. Discord, OBS и саму игру не трогаем. Работает, пока открыт FullOptimizer; после выхода из игры всё возвращается.";
+    float dh = TextH(d, CW - 170, 12.5f), h = 48 + dh + 16;
+    Card(Rc(X0, y, CW, h));
+    Text(L"\xE7C8", Rc(X0 + 20, y + 14, 24, 24), 18, C(game.empty() ? BLUE : GREEN), 400, AL_LEFT, true, false, F_ICON);
+    Text(L"Режим матча", Rc(X0 + 54, y + 14, 300, 24), 15, C(TEXT), 700, AL_LEFT, true);
+    Text(d, Rc(X0 + 54, y + 42, CW - 170, dh + 4), 12.5f, C(MUTED), 400, AL_LEFT, false, true);
+    if (Toggle(Id(L"matchmode"), Rc(X0 + CW - 20 - 48, y + (h - 26) / 2, 48, 26), MatchModeOn(), true)) {
+        bool on = !MatchModeOn();
+        SetMatchMode(on); SaveToolOpt(L"MatchMode", on);
+        Log(on ? L"🎮 Режим матча включён" : L"🎮 Режим матча выключен, приоритеты возвращены");
+        ShowToast(on ? L"Режим матча включён" : L"Режим матча выключен", 1);
+    }
+    return y + h + 16;
+}
+
 // ============================================================ игровой буст
+static const wchar_t* GameCfgText(int cfg) {
+    switch (cfg) {
+    case GCFG_CS2: return L"Низкие шейдеры, тени, текстуры, частицы и окклюзия, без MSAA и VSync, NVIDIA Reflex включён. Динамические тени тоже станут проще. Разрешение не меняется.";
+    case GCFG_APEX: return L"Без VSync, сглаживания, теней, SSAO и объёмного света, упрощённые частицы. Разрешение и FOV не меняются.";
+    case GCFG_MINECRAFT: return L"Быстрая графика, без VSync, теней сущностей, облаков и сглаживания освещения, лимит 260 FPS, дальность прорисовки не больше 8 чанков.";
+    case GCFG_GTA5: return L"Минимальные тени, отражения, трава, частицы, вода и шейдеры, без MSAA, TXAA, тесселяции, глубины резкости и VSync. Разрешение, текстуры и плотность населения не меняются.";
+    case GCFG_ROCKET: return L"Без динамических теней, окклюзии, свечения (Bloom), размытия, глубины резкости и VSync. Разрешение и лимит FPS не меняются.";
+    case GCFG_LOL: return L"Минимальные тени, эффекты и окружение, без VSync. Разрешение и качество персонажей не меняются. Клиент Riot может вернуть свои настройки — тогда примените ещё раз.";
+    case GCFG_UE: return L"Стандартные уровни качества Unreal Engine ставятся на минимум (дальность и текстуры — «средне»), размытие и VSync выключаются. Это те же параметры, что в меню игры; если значение уже ниже, оно не меняется. Разрешение не трогаем.";
+    }
+    return L"";
+}
 static void PageGames() {
     float y = PageHeader(L"Игровой буст", L"Найденные игры: высокий приоритет, мощная видеокарта и графика «Максимум FPS»");
     int boosted = 0, boostable = 0;
@@ -1711,10 +1836,16 @@ static void PageGames() {
             Log(Fmt(L"✔ Игровой буст включён для игр: %d", (int)idx.size()));
         });
     }
-    if (Button(Id(L"gamesrescan"), Rc(X1 - w1 - 8 - 42, Y0 + 8, 42, 38), L"", BTN_GHOST, !g_busy, L"\xE72C")) {
-        RefreshGames(true);
-        ShowToast(Fmt(L"Найдено игр: %d", (int)g_games.size()), 1);
+    float w2 = ButtonW(L"Добавить игру", L"\xE710");
+    if (Button(Id(L"gameadd"), Rc(X1 - w1 - 8 - w2, Y0 + 8, w2, 38), L"Добавить игру", BTN_SECONDARY, !g_busy, L"\xE710")) {
+        std::wstring exe = PickGameExe(g_hwnd), err;
+        if (!exe.empty()) {
+            if (AddCustomGame(exe, err)) StartTask(L"Добавляю игру…", [exe] { FindGamesWork(); Log(L"✔ Игра добавлена: " + exe.substr(exe.find_last_of(L'\\') + 1)); });
+            else ShowToast(err, 2);
+        }
     }
+    if (Button(Id(L"gamesrescan"), Rc(X1 - w1 - w2 - 16 - 42, Y0 + 8, 42, 38), L"", BTN_GHOST, !g_busy, L"\xE72C"))
+        StartTask(L"Ищу игры…", [] { FindGamesWork(); std::lock_guard<std::mutex> lk(g_pendMx); Log(Fmt(L"🔍 Найдено игр: %d", (int)g_pendGames.size())); });
 
     BeginScroll(Id(L"scroll", P_GAMES), Rc(X0 - 4, y, CW + 12, Y1 - y));
     {
@@ -1725,10 +1856,11 @@ static void PageGames() {
         Text(note, Rc(X0 + 52, y + 14, CW - 76, nh), 12.5f, C(0xD5D8E2), 400, AL_LEFT, false, true);
         y += nh + 16;
     }
+    y = MatchCard(y);
     if (g_games.empty()) {
         Text(L"\xE7FC", Rc(X0, y + 20, CW, 50), 40, C(DIM), 400, AL_CENTER, true, false, F_ICON);
-        Text(L"Поддерживаемые игры не найдены", Rc(X0, y + 76, CW, 28), 17, C(TEXT), 700, AL_CENTER, true);
-        Text(L"Ищем в Steam, Epic Games и Riot Games: CS2, Dota 2, Apex, GTA V, Rust, PUBG, Overwatch 2, Deadlock, Rainbow Six, Marvel Rivals, Call of Duty, Fortnite, VALORANT, League of Legends, Minecraft и другие.",
+        Text(g_scanning ? L"Ищем игры…" : L"Игры не найдены", Rc(X0, y + 76, CW, 28), 17, C(TEXT), 700, AL_CENTER, true);
+        Text(Fmt(L"Ищем в Steam (%d известных игр и любые на Unity и Unreal Engine), Epic Games, Riot, Battle.net, EA, Ubisoft, GOG, HoYoPlay, а также Roblox, Tarkov и Minecraft. Если вашей игры нет — нажмите «Добавить игру».", SteamCatalogCount()),
              Rc(X0 + 60, y + 108, CW - 120, 44), 13, C(MUTED), 400, AL_CENTER, false, true);
         EndScroll(y + 170);
         return;
@@ -1745,7 +1877,20 @@ static void PageGames() {
         std::wstring ini; for (wchar_t c : g.name) if (iswalnum(c) && (ini.empty() || ini.size() < 2)) { if (ini.empty() || iswupper(c) || iswdigit(c)) ini += c; }
         FillAccent(Rc(x + 20, yy + 20, 52, 52), 14);
         Text(ini, Rc(x + 20, yy + 20, 52, 52), 18, C(0xFFFFFF), 800, AL_CENTER, true);
-        Text(g.name, Rc(x + 86, yy + 20, cw - 106, 26), 16, C(TEXT), 700, AL_LEFT, true);
+        Text(g.name, Rc(x + 86, yy + 20, cw - 106 - (g.custom ? 40 : 0), 26), 16, C(TEXT), 700, AL_LEFT, true);
+        if (g.custom && Button(Id(L"gamedel", i), Rc(x + cw - 20 - 34, yy + 18, 34, 30), L"", BTN_GHOST, !g_busy, L"\xE74D", 12.5f)) {
+            GameInfo gi = g; bool boosted1 = g_gameBoost[i] != 0, cfg1 = g_gameCfg[i] == 2;
+            Confirm(L"Убрать «" + g.name + L"» из списка?", L"Сама игра не удаляется. Буст и графический профиль этой игры, если включены, вернутся к исходным настройкам.", L"Убрать", [gi, boosted1, cfg1] {
+                Tweak& t = GameBoostTweak(gi);
+                StartTask(L"Убираю игру…", [gi, boosted1, cfg1, &t] {
+                    std::wstring err;
+                    if (cfg1 && !GameCfgRestore(gi, err)) { Log(L"✗ " + gi.name + L": " + err); return; }
+                    if (boosted1) RevertTweak(t);
+                    RemoveCustomGame(gi.exe); FindGamesWork();
+                    Log(L"✔ Игра убрана из списка: " + gi.name);
+                });
+            });
+        }
         std::wstring exeName = g.exe.empty() ? L"" : g.exe.substr(g.exe.find_last_of(L'\\') + 1);
         Text(g.source + (exeName.empty() ? L"" : L"  ·  " + exeName), Rc(x + 86, yy + 46, cw - 106, 20), 12, C(DIM), 400, AL_LEFT, true);
         LineH(x + 20, x + cw - 20, yy + 88, C(BORDER));
@@ -1767,7 +1912,7 @@ static void PageGames() {
                 });
             }
         } else Text(g.cfg == GCFG_MINECRAFT ? L"Буст недоступен: у Java-версии общий процесс javaw.exe"
-                                            : L"Буст недоступен: не найдена папка игры — переустановите через лаунчер или укажите стандартный путь",
+                                            : L"Не найдена папка игры — нажмите «Добавить игру» и укажите её exe",
                     Rc(x + 20, yy + 96, cw - 40, 30), 12, C(DIM), 400, AL_LEFT, true);
         // строка 2: графика
         float ry = yy + 132;
@@ -1775,30 +1920,29 @@ static void PageGames() {
             Text(L"Графика", Rc(x + 20, ry, 120, 28), 14, C(TEXT), 600, AL_LEFT, true);
             float bw = ButtonW(L"Fortnite буст", L"\xE72A", 12.5f);
             if (Button(Id(L"gfn", i), Rc(x + cw - 20 - bw, ry, bw, 30), L"Fortnite буст", BTN_SECONDARY, true, L"\xE72A", 12.5f)) g_page = P_FORTNITE;
+        } else if (g.cfg == GCFG_UE && !g_gameCfg[i]) {
+            Text(L"Графику настройте в игре: стандартного файла Unreal Engine нет", Rc(x + 20, ry, cw - 40, 28), 12, C(DIM), 400, AL_LEFT, true);
         } else if (g.cfg != GCFG_NONE) {
-            bool avail = GameCfgAvailable(g.cfg), applied = avail && GameCfgApplied(g.cfg);
+            bool avail = g_gameCfg[i] != 0, applied = g_gameCfg[i] == 2;
             Text(L"Графика «Максимум FPS»", Rc(x + 20, ry, cw - 200, 28), 14, C(TEXT), 600, AL_LEFT, true);
             if (!avail) Text(L"запустите игру один раз", Rc(x + cw - 220, ry, 200, 28), 12, C(DIM), 400, AL_RIGHT, true);
             else if (applied) {
                 if (Button(Id(L"gcfgrev", i), Rc(x + cw - 20 - 120, ry, 120, 30), L"Вернуть", BTN_GHOST, !g_busy, L"\xE7A7", 12.5f)) {
                     std::wstring err;
-                    if (GameCfgRestore(g.cfg, err)) { Log(L"↺ Настройки графики восстановлены: " + g.name); ShowToast(L"Графика " + g.name + L" восстановлена"); }
+                    if (GameCfgRestore(g, err)) { g_gameCfg[i] = 1; Log(L"↺ Настройки графики восстановлены: " + g.name); ShowToast(L"Графика " + g.name + L" восстановлена"); }
                     else ShowToast(err, 2);
                 }
                 Badge(x + cw - 20 - 120 - 10 - TextW(L"применено", 11, 600) - 14, ry + 5, L"применено", C(0x6FE3B0), C(0x16352A));
             } else if (Button(Id(L"gcfg", i), Rc(x + cw - 20 - 120, ry, 120, 30), L"Применить", BTN_PRIMARY, !g_busy, L"\xE945", 12.5f)) {
-                int cfg = g.cfg; std::wstring nm = g.name;
-                Confirm(L"Графика «Максимум FPS» для " + nm,
-                        cfg == GCFG_CS2 ? L"Низкие шейдеры, тени, текстуры, частицы и окклюзия, без MSAA и VSync, NVIDIA Reflex включён. Динамические тени тоже станут проще. Разрешение не меняется. Ваш файл настроек сохранится в копию."
-                      : cfg == GCFG_APEX ? L"Без VSync, сглаживания, теней, SSAO и объёмного света, упрощённые частицы. Разрешение и FOV не меняются. Ваш файл настроек сохранится в копию."
-                      : L"Быстрая графика, без VSync, теней сущностей, облаков и сглаживания освещения, лимит 260 FPS, дальность прорисовки не больше 8 чанков. Ваш файл options.txt сохранится в копию.",
-                        L"Применить", [cfg, nm] {
+                GameInfo gi = g;
+                Confirm(L"Графика «Максимум FPS» для " + g.name, std::wstring(GameCfgText(g.cfg)) + L"\n\nВаш файл настроек сохранится в копию, кнопка «Вернуть» восстановит его.",
+                        L"Применить", [gi] {
                             std::wstring err;
-                            if (GameCfgApply(cfg, err)) { Log(L"✔ Графика «Максимум FPS»: " + nm); ShowToast(L"Графика «Максимум FPS» для " + nm + L" применена"); }
+                            if (GameCfgApply(gi, err)) { Log(L"✔ Графика «Максимум FPS»: " + gi.name); ShowToast(L"Графика «Максимум FPS» для " + gi.name + L" применена"); RefreshGames(); }
                             else ShowToast(err, 2);
                         });
             }
-        } else Text(L"Графику настраивайте в самой игре — профиль для неё пока не нужен", Rc(x + 20, ry, cw - 40, 28), 12, C(DIM), 400, AL_LEFT, true);
+        } else Text(L"Графику настройте в самой игре — готового профиля для неё нет", Rc(x + 20, ry, cw - 40, 28), 12, C(DIM), 400, AL_LEFT, true);
     }
     y += ((int)(g_games.size() + cols - 1) / cols) * (ch + 16);
     EndScroll(y);
@@ -1817,7 +1961,8 @@ static void PageFortnite() {
         return;
     }
     // --- hero: прогноз
-    R hero = Rc(X0, y, CW, 150);
+    float heroH = f.perfMode ? 100.f : 150.f;
+    R hero = Rc(X0, y, CW, heroH);
     FillGrad(hero, 18, C(HERO1), C(HERO2));
     Stroke(hero, C(0xFFFFFF, 0.06f), 18);
     if (!f.perfMode) {
@@ -1827,11 +1972,11 @@ static void PageFortnite() {
         Text(L"Сейчас Fortnite работает на " + f.mode + L" с графикой «" + f.quality + L"». Режим производительности — облегчённый рендер, сделанный Epic специально для слабых ПК и соревновательной игры: именно он даёт прирост в десятки и сотни FPS. Твики Windows добавляют ещё несколько процентов и ровнее кадры.",
              Rc(X0 + 300, y + 24, CW - 330, 110), 13, C(0xDDE0F5), 400, AL_LEFT, false, true);
     } else {
-        Text(L"\xE73E", Rc(X0 + 28, y + 40, 60, 60), 40, C(GREEN), 400, AL_LEFT, true, false, F_ICON);
-        Text(L"Режим производительности уже включён", Rc(X0 + 100, y + 36, CW - 130, 32), 21, C(0xFFFFFF), 700, AL_LEFT, true);
-        Text(L"Дальше FPS ограничивают процессор и память. Проверьте лимит FPS и системные твики ниже.", Rc(X0 + 100, y + 72, CW - 130, 50), 13, C(0xDDE0F5), 400, AL_LEFT, false, true);
+        Text(L"\xE73E", Rc(X0 + 28, y + 20, 60, 60), 40, C(GREEN), 400, AL_LEFT, true, false, F_ICON);
+        Text(L"Режим производительности уже включён", Rc(X0 + 100, y + 18, CW - 130, 32), 21, C(0xFFFFFF), 700, AL_LEFT, true);
+        Text(L"Дальше FPS ограничивают процессор и память. Проверьте лимит FPS и системные твики ниже.", Rc(X0 + 100, y + 54, CW - 130, 36), 13, C(0xDDE0F5), 400, AL_LEFT, false, true);
     }
-    y += 150 + 16;
+    y += heroH + 16;
 
     // --- текущие настройки
     float wl = CW * 0.44f, wr = CW - wl - 16;
@@ -1848,7 +1993,7 @@ static void PageFortnite() {
     row(ry, L"Качество графики", f.quality, f.qualityAvg <= 0.6f); ry += 30;
     row(ry, L"Тени", f.shadow <= 0 ? L"выкл" : Fmt(L"уровень %d", f.shadow), f.shadow <= 0); ry += 30;
     row(ry, L"Nanite / трассировка лучей", (f.nanite ? std::wstring(L"Nanite вкл") : L"Nanite выкл") + (f.rayTracing ? L", RT вкл" : L""), !f.nanite && !f.rayTracing); ry += 30;
-    row(ry, L"Лимит FPS", f.fpsLimit, !f.fpsCapped); ry += 30;
+    row(ry, L"Лимит FPS", f.fpsLimit, !f.fpsCapped || f.lateGame); ry += 30;
     row(ry, L"Вертикальная синхронизация", f.vsync ? L"вкл" : L"выкл", !f.vsync); ry += 30;
     row(ry, L"Режим экрана", f.window, f.fullscreen); ry += 30;
     row(ry, L"Ускорение мыши", f.mouseAccel ? L"вкл" : L"выкл", !f.mouseAccel); ry += 30;
@@ -1894,6 +2039,70 @@ static void PageFortnite() {
         StartTask(L"Твики для Fortnite…", [todo] { ApplyList(todo, true); });
     y += rowsH + 16;
 
+    // --- Late Game: финальные зоны
+    {
+        static const int CAPS[] = { 0, 120, 144, 165, 180, 240, 360 };
+        static int cap = -1;
+        int hz = std::max(Sys().monHz, Sys().monMaxHz);
+        if (cap < 0) { cap = 120; for (int c : CAPS) if (c && c <= hz) cap = c; }
+        float lw = CW * 0.56f, tw = CW - lw - 60, tx = X0 + lw + 40;
+        std::wstring d = L"В финальных зонах десятки игроков, построек и эффектов собираются в одном месте. FPS там обычно упирается в процессор и память, поэтому профиль убирает всё, что их нагружает: дальность, текстуры, трава, освещение и отражения — на минимум, плюс режим производительности. Игроков и постройки рядом по-прежнему видно, вдали картинка станет беднее.";
+        const wchar_t* capHint = L"Лимит FPS делает кадры ровнее: вместо скачков 240 → 110 будет стабильное число. Выберите то, которое ПК почти держит в конце матча.";
+        std::vector<std::wstring> tips = {
+            L"Настройки игры → Видео → 3D-модели (Meshes): «Низкое» — только в самой игре, на финальные зоны влияет заметно",
+            L"Настройки игры → запись повторов (Replays): выключить все — запись нагружает процессор и диск",
+            L"Epic Games Launcher → Fortnite → Параметры: снять «Текстуры высокого разрешения»",
+            L"Первые матчи после обновления игры или драйвера подтормаживают: собираются шейдеры, это пройдёт" };
+        if (Sys().gpu.find(L"NVIDIA") != std::wstring::npos || Sys().gpu.find(L"GeForce") != std::wstring::npos)
+            tips.insert(tips.begin() + 1, L"Настройки игры → Видео → NVIDIA Reflex: «Вкл + ускорение» — меньше задержка, когда FPS проседает");
+        if (Sys().ramModules == 1) tips.insert(tips.begin(), L"У вас одна планка ОЗУ. Вторая такая же включит двухканальный режим — для просадок это полезнее любых настроек");
+        float dh = TextH(d, lw - 20, 12.5f), ch = TextH(capHint, lw - 20, 12), tipsH = 0;
+        for (auto& t : tips) tipsH += TextH(t, tw - 20, 12.5f) + 9;
+        // чипы могут не влезть в одну строку
+        auto chips = [&](float cy, bool draw) {
+            float cx = X0 + 20, yy = cy;
+            for (int c : CAPS) {
+                std::wstring l = c ? std::to_wstring(c) : std::wstring(L"Без лимита");
+                float w = TextW(l, 12.5f, 600) + 28;
+                if (cx + w > X0 + lw) { cx = X0 + 20; yy += 38; }
+                if (draw && Chip(Id(L"fncap", c), cx, yy, l, cap == c, w)) cap = c;
+                cx += w + 6;
+            }
+            return yy + 32;
+        };
+        float head = 50, chipsH = chips(0, false), leftH = head + dh + 14 + chipsH + 8 + ch + 16 + 38, cardH = std::max(leftH, head + 26 + tipsH) + 20;
+        Card(Rc(X0, y, CW, cardH));
+        Text(L"LATE GAME", Rc(X0 + 20, y + 14, 130, 26), 17, C(TEXT), 800, AL_LEFT, true);
+        Text(L"меньше просадок в финальных зонах", Rc(X0 + 24 + TextW(L"LATE GAME", 17, 800), y + 15, lw - 140, 26), 12.5f, C(MUTED), 400, AL_LEFT, true);
+        if (f.lateGame) Badge(X0 + CW - 20 - TextW(L"профиль включён", 11, 600) - 14, y + 16, L"профиль включён", C(0x6FE3B0), C(0x16352A));
+        float ly = y + head;
+        Text(d, Rc(X0 + 20, ly, lw - 20, dh + 4), 12.5f, C(0xD5D8E2), 400, AL_LEFT, false, true); ly += dh + 14;
+        ly = chips(ly, true) + 8;
+        Text(capHint, Rc(X0 + 20, ly, lw - 20, ch + 4), 12, C(MUTED), 400, AL_LEFT, false, true); ly += ch + 16;
+        std::wstring lb = f.running ? L"Закройте Fortnite" : L"Включить Late Game";
+        if (Button(Id(L"fnlate"), Rc(X0 + 20, ly, ButtonW(lb, L"\xE945"), 38), lb, BTN_PRIMARY, !f.running && !g_busy, L"\xE945")) {
+            int c = cap;
+            Confirm(L"Профиль Late Game для Fortnite",
+                    L"Режим производительности, минимум дальности, текстур, травы, освещения и отражений. Лимит FPS: " + (c ? std::to_wstring(c) : std::wstring(L"без ограничения")) +
+                    L".\n\nВаш файл сохранится в копию — кнопка «Вернуть мои настройки» восстановит его. Разрешение и бинды не меняются. Вернуться к обычному профилю можно кнопкой «Применить профиль».",
+                    L"Включить", [c] {
+                        std::wstring err;
+                        if (FortniteApplyLate(c, err)) { Log(L"✔ Fortnite: профиль Late Game включён"); ShowToast(L"Профиль Late Game включён"); g_fn = FortniteScan(); }
+                        else { Log(L"✗ Fortnite: " + err); ShowToast(err, 2); }
+                    });
+        }
+        float ty = y + head;
+        Text(L"СДЕЛАЙТЕ САМИ — ПРОГРАММА ЭТО НЕ МЕНЯЕТ", Rc(tx, ty, tw, 20), 11, C(DIM), 700, AL_LEFT, true); ty += 26;
+        for (auto& t : tips) {
+            float h = TextH(t, tw - 20, 12.5f);
+            Circle(tx + 5, ty + 9, 3, C(BLUE));
+            Text(t, Rc(tx + 20, ty, tw - 20, h + 4), 12.5f, C(0xD5D8E2), 400, AL_LEFT, false, true);
+            ty += h + 9;
+        }
+        y += cardH + 16;
+    }
+    y = MatchCard(y);
+
     // --- откуда FPS
     struct Src { std::wstring what; const wchar_t* gain; uint32_t col; };
     const Src src[] = {
@@ -1915,6 +2124,267 @@ static void PageFortnite() {
         sy += 34;
     }
     y += sh;
+    EndScroll(y);
+}
+
+// ============================================================ интернет
+static std::mutex g_netMx;
+static SpeedResult g_speed;
+static bool g_speedDone = false;
+static double g_speedNow = 0;
+static std::atomic<bool> g_speedRun{ false }, g_dnsRun{ false };
+static std::vector<int> g_netDnsLat;
+static std::vector<NetConn> g_conns;
+static std::wstring g_curDns;
+static std::atomic<ULONGLONG> g_connT{ 0 };
+
+static void NetCardTitle(float x, float y, const wchar_t* icon, const std::wstring& title) {
+    FillAccent(Rc(x + 20, y + 18, 38, 38), 11, 0.18f);
+    Text(icon, Rc(x + 20, y + 18, 38, 38), 16, C(BLUE), 400, AL_CENTER, true, false, F_ICON);
+    Text(title, Rc(x + 70, y + 18, 400, 38), 15.5f, C(TEXT), 700, AL_LEFT, true);
+}
+
+static void PageNet() {
+    float y = PageHeader(L"Интернет", L"Подключение, скорость, пинг, DNS и сетевые твики");
+    std::vector<int> idx; int tot = 0, ap = 0;
+    for (int i = 0; i < (int)Tweaks().size(); i++) { auto& t = Tweaks()[i]; if (t.cat != CAT_NET) continue; idx.push_back(i); if (t.available) { tot++; if (t.applied) ap++; } }
+    float w1 = ButtonW(L"Оптимизировать интернет", L"\xE945");
+    if (Button(Id(L"netopt"), Rc(X1 - w1, Y0 + 8, w1, 38), L"Оптимизировать интернет", BTN_PRIMARY, !g_busy, L"\xE945")) {
+        // рекомендуемые и безопасные твики; спорные (Nagle, offload и т.п.) оставляем на выбор пользователя
+        std::vector<int> l; for (int i : idx) { auto& t = Tweaks()[i]; if (t.available && (IsRecommended(t) || t.risk == RISK_SAFE)) l.push_back(i); }
+        SelectedToast(SelectMany(l));
+    }
+    int pend = SelInCat(CAT_NET);
+    Text(pend ? Fmt(L"Включено %d из %d · выбрано %d", ap, tot, pend) : Fmt(L"Включено %d из %d", ap, tot), Rc(X1 - w1 - 270, Y0 + 8, 258, 38), 12.5f, C(MUTED), 500, AL_RIGHT, true);
+
+    if (GetTickCount64() - g_connT > 3000) { g_conns = ActiveConnections(); g_curDns = CurrentDns(); g_connT = GetTickCount64(); }
+    SpeedResult sp; bool spDone; double spNow; std::vector<int> lat;
+    { std::lock_guard<std::mutex> lk(g_netMx); sp = g_speed; spDone = g_speedDone; spNow = g_speedNow; lat = g_netDnsLat; }
+
+    BeginScroll(Id(L"scroll", P_NET), Rc(X0 - 4, y, CW + 12, Y1 - y));
+    // --- подключение + тест скорости
+    float wl = (CW - 16) * 0.48f, wr = CW - 16 - wl, ch = 236;
+    {
+        Card(Rc(X0, y, wl, ch));
+        const NetConn* c = nullptr; for (auto& x : g_conns) if (!x.virt) { c = &x; break; }
+        if (!c && !g_conns.empty()) c = &g_conns[0];
+        NetCardTitle(X0, y, c && c->wifi ? L"\xE701" : L"\xE839", L"Подключение");
+        float ry = y + 72;
+        auto kv = [&](const std::wstring& k, const std::wstring& v, uint32_t col) {
+            Text(k, Rc(X0 + 20, ry, 130, 24), 12.5f, C(MUTED), 400, AL_LEFT, true);
+            Text(v, Rc(X0 + 150, ry, wl - 170, 24), 12.5f, C(col), 600, AL_LEFT, true);
+            ry += 27;
+        };
+        if (!c) { Text(L"Нет подключения к интернету", Rc(X0 + 20, ry, wl - 40, 24), 14, C(RED), 600, AL_LEFT, true); }
+        else {
+            kv(L"Тип", c->wifi ? L"Wi‑Fi" : c->ethernet ? L"Кабель (Ethernet)" : L"Другое", c->wifi ? YELLOW : TEXT);
+            kv(L"Адаптер", c->name, TEXT);
+            kv(L"Скорость порта", c->speed ? (c->speed >= 1000000000ull ? Fmt(L"%.1f Гбит/с", c->speed / 1e9) : Fmt(L"%d Мбит/с", (int)(c->speed / 1000000))) : L"—",
+               c->ethernet && c->speed && c->speed <= 100000000ull ? YELLOW : TEXT);
+            int dp = DnsPresetMatch(g_curDns);
+            kv(L"DNS", (g_curDns.empty() ? L"—" : g_curDns) + (dp ? L"  (" + std::wstring(DnsPresetName(dp)) + L")" : L""), TEXT);
+            int vpn = 0; for (auto& x : g_conns) if (x.virt) vpn++;
+            if (vpn) kv(L"VPN / виртуальные", Fmt(L"%d — могут добавлять пинг", vpn), YELLOW);
+            std::wstring hint = c->wifi ? L"Для игр кабель стабильнее Wi‑Fi: меньше скачков пинга." : c->ethernet && c->speed && c->speed <= 100000000ull ? L"Порт на 100 Мбит/с — обычно виноват кабель или порт роутера." : L"";
+            if (!hint.empty()) Text(hint, Rc(X0 + 20, y + ch - 36, wl - 40, 22), 12, C(YELLOW), 500, AL_LEFT, true);
+        }
+    }
+    {
+        float x = X0 + wl + 16;
+        Card(Rc(x, y, wr, ch));
+        NetCardTitle(x, y, L"\xEC4A", L"Тест скорости");
+        if (Button(Id(L"speedgo"), Rc(x + wr - 20 - 170, y + 18, 170, 36), g_speedRun ? L"Измеряем…" : L"Запустить", BTN_PRIMARY, !g_busy, L"\xE768", 13))
+            StartTask(L"Тест скорости…", [] {
+                g_speedRun = true; g_progTot = 100;
+                { std::lock_guard<std::mutex> lk(g_netMx); g_speedNow = 0; }
+                auto r = SpeedTest([](double m, int pct) { g_progCur = pct; { std::lock_guard<std::mutex> lk(g_netMx); g_speedNow = m; } SetBusyText(Fmt(L"Тест скорости: %.0f Мбит/с", m)); });
+                { std::lock_guard<std::mutex> lk(g_netMx); g_speed = r; g_speedDone = true; }
+                g_speedRun = false;
+                if (r.err.empty()) Log(Fmt(L"✔ Скорость загрузки %.0f Мбит/с, пинг %d мс, разброс %d мс", r.mbps, r.ping, r.jitter));
+                else Log(L"✗ Тест скорости: " + r.err);
+            });
+        double show = g_speedRun ? spNow : sp.mbps;
+        Text(spDone || g_speedRun ? Fmt(show >= 100 ? L"%.0f" : L"%.1f", show) : L"—", Rc(x + 20, y + 72, 200, 60), 46, C(TEXT), 800, AL_LEFT, true);
+        Text(L"Мбит/с — загрузка", Rc(x + 22, y + 132, 200, 20), 12, C(MUTED), 500, AL_LEFT, true);
+        float sx = x + 230, sw = wr - 250;
+        auto stat = [&](float yy, const std::wstring& k, const std::wstring& v, uint32_t col) {
+            Text(k, Rc(sx, yy, sw * 0.5f, 24), 12.5f, C(MUTED), 400, AL_LEFT, true);
+            Text(v, Rc(sx + sw * 0.5f, yy, sw * 0.5f, 24), 13, C(col), 700, AL_RIGHT, true);
+        };
+        if (spDone && sp.err.empty() && !g_speedRun) {
+            stat(y + 76, L"Пинг", sp.ping >= 0 ? Fmt(L"%d мс", sp.ping) : L"—", sp.ping < 0 ? RED : sp.ping < 30 ? GREEN : sp.ping < 70 ? YELLOW : RED);
+            stat(y + 102, L"Разброс пинга", sp.jitter >= 0 ? Fmt(L"%d мс", sp.jitter) : L"—", sp.jitter < 0 ? DIM : sp.jitter <= 5 ? GREEN : sp.jitter <= 15 ? YELLOW : RED);
+            stat(y + 128, L"Потери", Fmt(L"%d%%", sp.loss), sp.loss ? RED : GREEN);
+            std::wstring verdict = sp.loss ? L"Есть потери пакетов — в играх будут «телепорты». Проверьте кабель/Wi‑Fi и роутер."
+                                 : sp.jitter > 15 ? L"Пинг сильно скачет: обычно это Wi‑Fi или загрузка в фоне (торрент, обновления, стрим)."
+                                 : sp.ping >= 70 ? L"Пинг до ближайшего сервера высокий — проблема на стороне провайдера или маршрута."
+                                 : L"Соединение стабильное, для игр подходит.";
+            Text(verdict, Rc(x + 20, y + 162, wr - 40, 40), 12, C(0xD5D8E2), 400, AL_LEFT, false, true);
+        } else if (spDone && !sp.err.empty() && !g_speedRun) Text(sp.err, Rc(x + 20, y + 162, wr - 40, 40), 12.5f, C(RED), 500, AL_LEFT, false, true);
+        else Text(L"Скачиваем до 25 МБ с сервера Cloudflare и меряем пинг. Данные о вас не отправляются. Результат может отличаться от speedtest.net — там другой сервер.",
+                  Rc(x + 20, y + 162, wr - 40, 54), 12, C(MUTED), 400, AL_LEFT, false, true);
+    }
+    y += ch + 16;
+
+    // --- DNS
+    {
+        int cur = DnsPresetMatch(g_curDns), best = lat.empty() ? -1 : FastestDns(lat);
+        float rowsH = DnsPresetCount() * 36.f, h = 100 + rowsH + 6;
+        Card(Rc(X0, y, CW, h));
+        NetCardTitle(X0, y, L"\xE774", L"DNS-сервер");
+        Text(L"DNS превращает адреса сайтов в IP. Быстрый DNS ускоряет открытие сайтов и запуск лаунчеров, но на пинг в игре не влияет.",
+             Rc(X0 + 20, y + 62, CW - 40, 24), 12.5f, C(MUTED), 400, AL_LEFT, true);
+        float bw1 = ButtonW(L"Замерить", L"\xE9D9", 13), bw2 = ButtonW(L"Поставить самый быстрый", L"\xE945", 13);
+        if (Button(Id(L"dnsmeasure"), Rc(X1 - 20 - bw2 - 8 - bw1, y + 18, bw1, 36), g_dnsRun ? L"Замеряем…" : L"Замерить", BTN_SECONDARY, !g_busy, L"\xE9D9", 13))
+            StartTask(L"Замер DNS…", [] { g_dnsRun = true; auto l = DnsLatency(); { std::lock_guard<std::mutex> lk(g_netMx); g_netDnsLat = l; } g_dnsRun = false; Log(L"✔ Задержка DNS-серверов измерена"); });
+        if (Button(Id(L"dnsbest"), Rc(X1 - 20 - bw2, y + 18, bw2, 36), L"Поставить самый быстрый", BTN_PRIMARY, !g_busy && best > 0 && best != cur, L"\xE945", 13)) {
+            int b = best;
+            StartTask(L"Меняю DNS…", [b] { std::wstring err; if (SetDnsPreset(b, err)) Log(std::wstring(L"✔ DNS: ") + DnsPresetName(b)); else Log(L"✗ DNS: " + err); g_connT = 0; });
+        }
+        float ry = y + 96;
+        for (int i = 0; i < DnsPresetCount(); i++) {
+            if (i) LineH(X0 + 20, X1 - 20, ry - 2, C(BORDER, 0.6f));
+            Text(DnsPresetName(i), Rc(X0 + 20, ry, 280, 32), 13, C(TEXT), 600, AL_LEFT, true);
+            if (i == cur) Badge(X0 + 20 + TextW(DnsPresetName(i), 13, 600) + 10, ry + 7, L"сейчас", C(0x6FE3B0), C(0x16352A));
+            if (i == best) Badge(X0 + 380, ry + 7, L"самый быстрый", C(0xB3A2FF), C(0x2A2358));
+            int ms = i < (int)lat.size() ? lat[i] : -1;
+            Text(i == 0 ? L"серверы провайдера" : ms >= 0 ? Fmt(L"%d мс", ms) : lat.empty() ? L"—" : L"нет ответа", Rc(X1 - 20 - 120 - 200, ry, 190, 32), 12.5f,
+                 i == 0 || ms < 0 ? C(DIM) : ms < 20 ? C(GREEN) : ms < 50 ? C(YELLOW) : C(RED), 600, AL_RIGHT, true);
+            if (i != cur && Button(Id(L"dnsset", i), Rc(X1 - 20 - 110, ry + 1, 110, 30), L"Выбрать", BTN_GHOST, !g_busy, nullptr, 12.5f))
+                StartTask(L"Меняю DNS…", [i] { std::wstring err; if (SetDnsPreset(i, err)) Log(std::wstring(L"✔ DNS: ") + DnsPresetName(i)); else Log(L"✗ DNS: " + err); g_connT = 0; });
+            ry += 36;
+        }
+        y += h + 16;
+    }
+
+    // --- быстрые исправления
+    {
+        float h = 128;
+        Card(Rc(X0, y, CW, h));
+        NetCardTitle(X0, y, L"\xE90F", L"Если интернет глючит");
+        float bx = X0 + 20, by = y + 72;
+        auto btn = [&](const wchar_t* id, const std::wstring& label, const wchar_t* icon, std::function<void()> fn) {
+            float w = ButtonW(label, icon, 13);
+            if (Button(Id(id), Rc(bx, by, w, 36), label, BTN_SECONDARY, !g_busy, icon, 13)) fn();
+            bx += w + 10;
+        };
+        btn(L"netflush", L"Сбросить DNS-кэш", L"\xE72C", [] { StartTask(L"Сброс DNS-кэша…", [] { RunHidden(L"ipconfig.exe /flushdns"); Log(L"✔ DNS-кэш сброшен"); }); });
+        btn(L"netrenew", L"Обновить IP-адрес", L"\xE895", [] {
+            Confirm(L"Обновить IP-адрес?", L"Интернет пропадёт на несколько секунд, пока роутер выдаёт адрес заново. Помогает, если пишет «Без доступа к интернету» или сеть «Неопознанная».", L"Обновить",
+                    [] { StartTask(L"Обновляю IP-адрес…", [] { RunHidden(L"ipconfig.exe /release", nullptr, 30000); RunHidden(L"ipconfig.exe /renew", nullptr, 60000); RunHidden(L"ipconfig.exe /flushdns"); g_connT = 0; Log(L"✔ IP-адрес обновлён"); }); });
+        });
+        btn(L"netreset", L"Полный сброс сети", L"\xE7A7", [] {
+            Confirm(L"Сбросить сетевые настройки?", L"Будут сброшены Winsock и TCP/IP — помогает, когда интернет есть только в части программ или после вирусов и «ускорителей». Статические IP и настройки VPN-адаптеров, возможно, придётся задать заново. Нужна перезагрузка.",
+                    L"Сбросить", [] { StartTask(L"Сброс сети…", [] { RunHidden(L"netsh.exe winsock reset"); RunHidden(L"netsh.exe int ip reset"); RunHidden(L"ipconfig.exe /flushdns"); g_needReboot = true; Log(L"✔ Сеть сброшена — перезагрузите компьютер"); }); }, true);
+        });
+        btn(L"netdiag", L"Пинг до игровых серверов", L"\xE9D9", [] { g_page = P_DIAG; });
+        y += h + 16;
+    }
+
+    // --- твики
+    {
+        const wchar_t* note = L"Скорость тарифа задаёт провайдер — ни одна программа её не увеличит. Твики ниже убирают то, что мешает: фоновые загрузки обновлений, энергосбережение сетевой карты, задержки обработки пакетов. "
+                              L"«Оптимизировать интернет» отмечает рекомендуемые и безопасные; спорные (помечены «умеренно») включайте, если есть скачки пинга. Применяются кнопкой «Применить» слева внизу.";
+        float nh = TextH(note, CW - 76, 12.5f) + 28;
+        R nr = Rc(X0, y, CW, nh);
+        Fill(nr, C(0x15253A), 14); Stroke(nr, C(0x1F3A5A), 14);
+        Text(L"\xE946", Rc(X0 + 20, y + 14, 20, 20), 15, C(BLUE), 400, AL_LEFT, true, false, F_ICON);
+        Text(note, Rc(X0 + 52, y + 14, CW - 76, nh), 12.5f, C(0xD5D8E2), 400, AL_LEFT, false, true);
+        y += nh + 12;
+    }
+    for (int i : idx) y += DrawTweakRow(i, y, CW);
+    EndScroll(y);
+}
+
+// ============================================================ возможные проблемы
+static void RunProblemFix(const Problem& p) {
+    if (p.kind == FIX_PAGE) {
+        g_page = p.target == L"clean" ? P_CLEAN : p.target == L"startup" ? P_STARTUP : p.target == L"fortnite" ? P_FORTNITE : P_NET;
+        return;
+    }
+    if (p.kind == FIX_OPEN) {
+        size_t b = p.target.find(L'|');
+        if (b == std::wstring::npos) OpenTarget(p.target); else OpenTarget(p.target.substr(0, b), L"\"" + p.target.substr(b + 1) + L"\"");
+        return;
+    }
+    if (p.kind != FIX_TASK || !p.fix) return;
+    auto go = [p] {
+        StartTask(L"Исправляю: " + p.title, [p] {
+            std::wstring err;
+            bool ok = p.fix(err);
+            if (ok && p.reboot) g_needReboot = true;
+            FindProblemsWork();
+            Log(ok ? L"✔ Исправлено: " + p.title + (p.reboot ? L" (после перезагрузки)" : L"") : L"✗ " + p.title + L": " + err);
+        });
+    };
+    if (p.confirm) Confirm(p.title, p.desc, p.fixLabel, go); else go();
+}
+
+static void PageProblems() {
+    float y = PageHeader(L"Возможные проблемы", L"Что мешает компьютеру работать быстро и стабильно — и как это исправить");
+    int fixable = 0, important = 0;
+    for (auto& p : g_problems) { if (p.kind == FIX_TASK && !p.confirm) fixable++; if (p.level == 2) important++; }
+    std::wstring l1 = fixable ? Fmt(L"Исправить всё (%d)", fixable) : L"Исправить всё";
+    float w1 = ButtonW(l1, L"\xE90F"), w2 = ButtonW(L"Проверить снова", L"\xE72C");
+    if (Button(Id(L"pbfixall"), Rc(X1 - w1, Y0 + 8, w1, 38), l1, BTN_PRIMARY, fixable && !g_busy, L"\xE90F")) {
+        std::vector<Problem> l; std::wstring list; bool reboot = false;
+        for (auto& p : g_problems) if (p.kind == FIX_TASK && !p.confirm) { l.push_back(p); list += L"• " + p.title + L"\n"; reboot |= p.reboot; }
+        Confirm(L"Исправить автоматически?", list + (reboot ? L"\nЧасть исправлений заработает после перезагрузки." : L"") + L"\nПроблемы, где нужно ваше решение (перезагрузка, прокси, службы), исправляются отдельно своими кнопками.",
+                L"Исправить", [l] {
+                    StartTask(L"Исправляю проблемы…", [l] {
+                        g_progTot = (int)l.size(); int ok = 0;
+                        for (auto& p : l) {
+                            SetBusyText(L"Исправляю: " + p.title);
+                            std::wstring err;
+                            if (p.fix(err)) { ok++; Log(L"✔ " + p.title); if (p.reboot) g_needReboot = true; } else Log(L"✗ " + p.title + L": " + err);
+                            g_progCur++;
+                        }
+                        RefreshTweakStates(); FindProblemsWork();
+                        Log(Fmt(L"✔ Исправлено проблем: %d из %d", ok, (int)l.size()));
+                    });
+                });
+    }
+    if (Button(Id(L"pbrecheck"), Rc(X1 - w1 - 8 - w2, Y0 + 8, w2, 38), L"Проверить снова", BTN_SECONDARY, !g_busy, L"\xE72C"))
+        StartTask(L"Ищу проблемы…", [] {
+            RefreshTweakStates(); FindProblemsWork();
+            int n; { std::lock_guard<std::mutex> lk(g_pendMx); n = (int)g_pendProblems.size(); }
+            Log(n ? Fmt(L"🔍 Найдено возможных проблем: %d", n) : L"🔍 Проблем не найдено");
+        });
+    if (g_problemsChecked && !g_problems.empty())
+        Text(Fmt(L"Важных: %d · желательно исправить: %d", important, (int)g_problems.size() - important), Rc(X1 - w1 - w2 - 16 - 330, Y0 + 8, 318, 38), 12.5f, C(MUTED), 500, AL_RIGHT, true);
+
+    BeginScroll(Id(L"scroll", P_PROBLEMS), Rc(X0 - 4, y, CW + 12, Y1 - y));
+    if (!g_problemsChecked) {
+        Spinner(X0 + CW / 2, y + 60, 12);
+        Text(L"Проверяем компьютер…", Rc(X0, y + 84, CW, 28), 15, C(MUTED), 500, AL_CENTER, true);
+        EndScroll(y + 130); return;
+    }
+    if (g_problems.empty()) {
+        Text(L"\xE73E", Rc(X0, y + 30, CW, 50), 40, C(GREEN), 400, AL_CENTER, true, false, F_ICON);
+        Text(L"Проблем не найдено", Rc(X0, y + 86, CW, 28), 18, C(TEXT), 700, AL_CENTER, true);
+        Text(L"Проверены: частота монитора, память, драйверы и устройства, место на диске, файл подкачки, буферы ввода, схема питания, службы обновлений, подключение, прокси, hosts, настройки TCP, защита и состояние дисков.",
+             Rc(X0 + 80, y + 120, CW - 160, 50), 13, C(MUTED), 400, AL_CENTER, false, true);
+        EndScroll(y + 190); return;
+    }
+    for (int i = 0; i < (int)g_problems.size(); i++) {
+        const Problem& p = g_problems[i];
+        const wchar_t* ic = p.kind == FIX_TASK ? L"\xE90F" : p.kind == FIX_PAGE ? L"\xE72A" : L"\xE8A7";
+        float bwid = p.kind == FIX_NONE ? 0.f : ButtonW(p.fixLabel, ic, 12.5f);
+        float tw = CW - 56 - 24 - (p.kind == FIX_NONE ? 150 : bwid + 24);
+        float dh = TextH(p.desc, tw, 12.5f), h = 16 + 24 + 6 + dh + 18;
+        uint32_t col = p.level == 2 ? YELLOW : BLUE;
+        Card(Rc(X0, y, CW, h));
+        Fill(Rc(X0, y + 14, 3, h - 28), C(col), 1.5f);
+        Text(p.level == 2 ? L"\xE7BA" : L"\xE946", Rc(X0 + 22, y + 16, 24, 24), 16, C(col), 400, AL_LEFT, true, false, F_ICON);
+        Text(p.title, Rc(X0 + 56, y + 16, tw, 24), 14.5f, C(TEXT), 600, AL_LEFT, true);
+        Text(p.desc, Rc(X0 + 56, y + 44, tw, dh + 2), 12.5f, C(MUTED), 400, AL_LEFT, false, true);
+        if (p.kind != FIX_NONE) {
+            if (Button(Id(L"pbfix", i), Rc(X1 - 20 - bwid, y + h / 2 - 18, bwid, 36), p.fixLabel, p.kind == FIX_TASK ? BTN_PRIMARY : BTN_SECONDARY, !g_busy, ic, 12.5f)) {
+                Problem cp = p; RunProblemFix(cp);
+            }
+        } else Badge(X1 - 20 - TextW(L"только вручную", 11, 600) - 14, y + h / 2 - 10, L"только вручную", C(0x8A90A2), C(0x262B38));
+        y += h + 10;
+    }
     EndScroll(y);
 }
 
@@ -2385,7 +2855,8 @@ static void DrawApp() {
     DrawTopBar();
     // плавное появление страницы при переходе
     static int lastPage = -1, pageSwitch = 0;
-    if (g_page != lastPage) { lastPage = g_page; pageSwitch++; g_searchFocus = false; }
+    if (g_page != lastPage) { lastPage = g_page; pageSwitch++; g_searchFocus = g_keepFocus; }
+    g_keepFocus = false;
     float pf = AnimFrom(Id(L"pagefade", pageSwitch), 0.f, 1.f, 11.f);
     BeginFade(pf);
     if (g_page == P_HOME) PageHome();
@@ -2401,6 +2872,8 @@ static void DrawApp() {
     else if (g_page == P_THEME) PageTheme();
     else if (g_page == P_LOG) PageLog();
     else if (g_page == P_INFO) PageInfo();
+    else if (g_page == P_NET) PageNet();
+    else if (g_page == P_PROBLEMS) PageProblems();
     EndFade();
     blockInput = false;
     // смена темы: старый фон плавно растворяется поверх нового
@@ -2505,7 +2978,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (wp == VK_ESCAPE) {
             if (g_modal.open) g_modal.open = false;
             else if (g_page == P_INSTALL || g_page == P_TOOLS) { if (!g_search.empty()) { g_search.clear(); ResetScroll(Id(L"scroll", g_page)); } else g_searchFocus = false; }
-        } else if (wp == 'F' && (GetKeyState(VK_CONTROL) & 0x8000) && g_ob == OB_NONE) { if (g_page != P_TOOLS) g_page = P_INSTALL; g_searchFocus = true; }
+        } else if (wp == 'F' && (GetKeyState(VK_CONTROL) & 0x8000) && g_ob == OB_NONE) { if (g_page != P_TOOLS && g_page != P_INSTALL) { g_search.clear(); g_page = P_INSTALL; g_keepFocus = true; } g_searchFocus = true; }
         InvalidateRect(h, nullptr, FALSE);
         return 0;
     case WM_CHAR:
@@ -2530,7 +3003,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (g_scanning) { TakePending(); g_scanning = false; }
         else { RefreshTweakStates(); if (g_page == P_FORTNITE || g_ob == OB_RUN) g_fn = FortniteScan(); }
         if (g_ob == OB_RUN) g_ob = OB_DONE;
-        BuildTips(); AddFortniteTip(); RefreshGames(false);
+        BuildTips(); AddFortniteTip(); RefreshGames(); TakeProblems(); g_selRunning.clear();
         {   // уведомление с итогом операции
             std::wstring last = LastLog();
             if (last.size() > 10) last = last.substr(10);
@@ -2550,7 +3023,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_CLOSE:
         if (g_busy) { Log(L"Дождитесь завершения операции"); return 0; }
         DestroyWindow(h); return 0;
-    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_DESTROY: SetMatchMode(false); PostQuitMessage(0); return 0;   // вернуть приоритеты фоновых программ
     }
     return DefWindowProcW(h, m, wp, lp);
 }
@@ -2598,6 +3071,15 @@ static int Screenshots(const std::wstring& dir) {
     }
     for (int p = 0; p < P_COUNT; p++) { g_page = p; settle(); save(Fmt(L"page_%02d", p)); }
     g_page = P_GAMES; settle(); save(L"games");
+    {   // выбранные, но не применённые твики и панель «Применить»
+        int k = 0; for (int i = 0; i < (int)Tweaks().size() && k < 3; i++) if (Tweaks()[i].cat == CAT_PERF && Tweaks()[i].available && !Tweaks()[i].applied) { SelSet(i, true); k++; }
+        g_page = P_CAT0 + CAT_PERF; settle(); save(L"select");
+        g_sel.clear();
+        Cleaners()[0].sel = true; g_page = P_CLEAN; settle(); in.mx = X0 + 100; in.my = Y0 + 300; in.wheel = -30; settle(); save(L"clean_deep"); in.mx = in.my = -1;
+    }
+    in.mx = X0 + 100; in.my = Y0 + 300;   // прокрученные страницы игр
+    for (int p : { P_GAMES, P_FORTNITE }) { g_page = p; settle(); in.wheel = -6; settle(); save(p == P_GAMES ? L"games_2" : L"fortnite_2"); in.wheel = -30; settle(); save(p == P_GAMES ? L"games_3" : L"fortnite_3"); }
+    in.mx = in.my = -1;
     // главная в каждой теме
     for (int t = 0; t < ThemeCount(); t++) { ApplyTheme(t); g_theme = t; g_page = P_HOME; settle(); save(Fmt(L"theme_%d", t)); }
     ApplyTheme(0); g_theme = 0;
@@ -2666,8 +3148,56 @@ static int SelfTest(const std::wstring& outFile) {
     line(L"ram: " + s.ramType + Fmt(L" %d MT/s modules=%d", s.ramSpeed, s.ramModules));
     line(L"monitor: " + s.monitor + Fmt(L" max=%d", s.monMaxHz));
     for (auto& tp : s.tips) line(Fmt(L"tip[%d]: ", tp.level) + tp.text);
-    for (auto& g : DetectGames())
-        line(Fmt(L"game: %s [%s] cfg=%d cfgFile=%d exe=%s", g.name.c_str(), g.source.c_str(), g.cfg, GameCfgAvailable(g.cfg), g.exe.c_str()));
+    ULONGLONG t0 = GetTickCount64();
+    auto games = DetectGames();
+    line(Fmt(L"поиск игр: %d мс, найдено %d, в каталоге Steam %d", (int)(GetTickCount64() - t0), (int)games.size(), SteamCatalogCount()));
+    for (auto& g : games) line(Fmt(L"game: %s [%s] cfg=%d exe=%s", g.name.c_str(), g.source.c_str(), g.cfg, g.exe.c_str()) + GameCfgDryRun(g));
+    {   // режим матча: понижаем и возвращаем приоритет тестового процесса
+        STARTUPINFOW si{ sizeof si }; PROCESS_INFORMATION pi{}; wchar_t cmd[] = L"cmd.exe /c pause";
+        if (CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+            DWORD a = GetPriorityClass(pi.hProcess); int r1 = MatchSelfTest(pi.dwProcessId, false); DWORD b = GetPriorityClass(pi.hProcess);
+            int r2 = MatchSelfTest(0, true); DWORD c = GetPriorityClass(pi.hProcess);
+            line(Fmt(L"режим матча: приоритет %04X → %04X → %04X, понижено=%d возвращено=%d", a, b, c, r1, r2));
+            TerminateProcess(pi.hProcess, 0); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+        }
+        std::wstring err;
+        SetMatchGames(games); int bg = 0; std::wstring now = MatchDetect(bg);
+        line(Fmt(L"режим матча (без изменений): запущена игра «%s», фоновых процессов %d", now.c_str(), bg));
+        // графический профиль: применить → вернуть на временном файле, содержимое должно совпасть побайтно
+        std::wstring dir = outFile + L".ue"; CreateDirectoryW(dir.c_str(), nullptr); CreateDirectoryW((dir + L"\\Windows").c_str(), nullptr);
+        std::wstring ini = dir + L"\\Windows\\GameUserSettings.ini";
+        const std::string src = "\xEF\xBB\xBF[ScalabilityGroups]\r\nsg.ResolutionQuality=100\r\nsg.ViewDistanceQuality=3\r\nsg.ShadowQuality=3\r\nsg.TextureQuality=0\r\nsg.EffectsQuality=2\r\n\r\n[/Script/Engine.GameUserSettings]\r\nbUseVSync=True\r\nName=Проверка\r\n";
+        auto rd = [](const std::wstring& p) { std::ifstream f(p, std::ios::binary); return std::string((std::istreambuf_iterator<char>(f)), {}); };
+        { std::ofstream f(ini, std::ios::binary); f << src; }
+        GameInfo ue; ue.key = L"t"; ue.name = L"Тест"; ue.cfg = GCFG_UE; ue.cfgDirs = { dir };
+        std::wstring e1, e2; bool ap = GameCfgApply(ue, e1), st = GameCfgApplied(ue); std::string mid = rd(ini); bool again = GameCfgApply(ue, e2);
+        bool rs = GameCfgRestore(ue, e1); bool same = rd(ini) == src;
+        line(Fmt(L"профиль Unreal на временном файле: применён=%d виден=%d повторно=%d (%s) возвращён=%d байты совпали=%d", ap, st, again, e2.c_str(), rs, same));
+        line(L"   после профиля: " + FromUtf8(mid.substr(3)));
+        DeleteFileW(ini.c_str()); RemoveDirectoryW((dir + L"\\Windows").c_str()); RemoveDirectoryW(dir.c_str());
+        // добавление своей игры (сам тестовый exe) и удаление из списка
+        wchar_t self[MAX_PATH]; GetModuleFileNameW(nullptr, self, MAX_PATH);
+        auto has = [&] { for (auto& g : DetectGames()) if (g.custom && IEq(g.exe, self)) return true; return false; };
+        bool added = AddCustomGame(self, e1), seen = has(); RemoveCustomGame(self);
+        line(Fmt(L"своя игра: добавлена=%d найдена=%d после удаления=%d", added, seen, has()));
+        // пути сброса ввода должны существовать в этой Windows
+        for (auto p : { L"Control Panel\\Keyboard", L"Control Panel\\Accessibility\\StickyKeys", L"Control Panel\\Accessibility\\Keyboard Response", L"Keyboard Layout\\Toggle" })
+            line(std::wstring(L"ключ ввода ") + p + Fmt(L": %d", RegKeyExists(HKEY_CURRENT_USER, p)));
+        line(Fmt(L"добавление explorer.exe запрещено: %d", !AddCustomGame(ExpandEnv(L"%WINDIR%\\explorer.exe"), err)));
+    }
+    {   // возможные проблемы (только проверка, ничего не исправляем)
+        ULONGLONG t1 = GetTickCount64();
+        auto pr = DetectProblems();
+        line(Fmt(L"проблемы: %d за %d мс", (int)pr.size(), (int)(GetTickCount64() - t1)));
+        for (auto& x : pr) line(Fmt(L"  [%d] kind=%d %s — %s%s", x.level, x.kind, x.title.c_str(), x.fixLabel.c_str(), x.confirm ? L" (с подтверждением)" : L""));
+        for (auto& c : ActiveConnections()) line(Fmt(L"сеть: %s wifi=%d eth=%d virt=%d %.0f Мбит/с", c.name.c_str(), c.wifi, c.ethernet, c.virt, c.speed / 1e6));
+        for (auto& c : Cleaners()) if (c.deep) line(L"глубокая очистка: " + c.title + L" = " + (MeasureCleaner(c) >= 0 ? FormatSize(c.size) : std::wstring(L"узнаем после")));
+        wchar_t ev[8]{};
+        if (GetEnvironmentVariableW(L"FO_SPEEDTEST", ev, 8)) {
+            auto r = SpeedTest(nullptr);
+            line(Fmt(L"тест скорости: %.1f Мбит/с (%.1f МБ), пинг %d, разброс %d, потери %d%% %s", r.mbps, r.mb, r.ping, r.jitter, r.loss, r.err.c_str()));
+        }
+    }
     std::ofstream f(outFile, std::ios::binary);
     std::string u = "\xEF\xBB\xBF" + ToUtf8(out);
     f.write(u.data(), u.size());
@@ -2701,14 +3231,13 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (!ui::Init()) return 1;
     InitTweaks(); InitCleaners(); InitSysInfo(); InitPackages();
-    RefreshGames(true);
     LoadSettings();
     g_mode = LoadMode();
     if (g_mode == 0 || onboard) g_ob = OB_CHOOSE;   // первый запуск — спрашиваем «новичок или профи»
 
     if (!selftest.empty()) { RefreshTweakStates(); BuildTips(); return SelfTest(selftest); }
     if (!shots.empty()) {
-        ScanWork(false); TakePending(); BuildTips(); AddFortniteTip();
+        ScanWork(false); TakePending(); RefreshGames(); TakeProblems(); BuildTips(); AddFortniteTip();
         g_winget = WingetDetect();   // реальные состояния программ для скриншота магазина
         return Screenshots(shots);
     }

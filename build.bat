@@ -19,7 +19,7 @@ if exist src\app.rc (
   set RES=build\app.res
 )
 
-cl /nologo /std:c++17 /O2 /MT /EHsc /utf-8 /W3 /DUNICODE /D_UNICODE /Fobuild\ /Fe:"%OUT%" src\*.cpp %RES% ^
+cl /nologo /std:c++17 /O2 /MT /EHsc /utf-8 /W3 /we4129 /DUNICODE /D_UNICODE /Fobuild\ /Fe:"%OUT%" src\*.cpp %RES% ^
    /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'" ^
    d2d1.lib dwrite.lib dwmapi.lib dxgi.lib windowscodecs.lib powrprof.lib shell32.lib ole32.lib advapi32.lib user32.lib ws2_32.lib iphlpapi.lib comdlg32.lib
 if errorlevel 1 exit /b 1

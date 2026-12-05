@@ -13,7 +13,7 @@
 
 // ============================================================ о программе
 #define APP_NAME    L"FullOptimizer"
-#define APP_VERSION L"2.5"
+#define APP_VERSION L"2.7"
 #define APP_AUTHOR  L"Denuver"
 #define APP_GITHUB  L"https://github.com/Denuver"
 
@@ -117,7 +117,8 @@ struct Cleaner {
     std::wstring title, desc;
     bool sel = false;
     std::function<std::vector<std::wstring>()> targets;  // папки (очищается содержимое) или маски файлов
-    int special = 0;                                      // 1 = корзина, 2 = DNS
+    int special = 0;                                      // 1 = корзина, 2 = DNS, 3 = «Очистка диска» Windows, 4 = DISM
+    bool deep = false;                                    // раздел «Глубокая очистка»
     std::vector<std::wstring> stopSvc;
     int64_t size = -1;                                    // -1 = не измерено
 };
@@ -157,27 +158,38 @@ std::vector<std::wstring> ReadTweakProfile(const std::wstring& path);
 std::wstring PickProfileFile(HWND owner);
 
 // ============================================================ игровой буст (games.cpp)
-enum { GCFG_NONE, GCFG_FORTNITE, GCFG_CS2, GCFG_APEX, GCFG_MINECRAFT };
-struct GameInfo { std::wstring key, name, source, dir, exe; int cfg = GCFG_NONE; };
+enum { GCFG_NONE, GCFG_FORTNITE, GCFG_CS2, GCFG_APEX, GCFG_MINECRAFT, GCFG_GTA5, GCFG_ROCKET, GCFG_LOL, GCFG_UE };
+struct GameInfo {
+    std::wstring key, name, source, dir, exe; int cfg = GCFG_NONE;
+    std::vector<std::wstring> cfgDirs;   // где искать настройки игры на Unreal Engine
+    bool custom = false;                 // добавлена вручную
+};
+int SteamCatalogCount();
 std::vector<GameInfo> DetectGames();
 std::vector<Tweak>& GameTweaks();
 Tweak& GameBoostTweak(const GameInfo& g);   // приоритет CPU + мощная видеокарта для exe игры
-bool GameCfgAvailable(int cfg);
-bool GameCfgApplied(int cfg);
-bool GameCfgApply(int cfg, std::wstring& err);
-bool GameCfgRestore(int cfg, std::wstring& err);
+bool GameCfgAvailable(const GameInfo& g);
+bool GameCfgApplied(const GameInfo& g);
+bool GameCfgApply(const GameInfo& g, std::wstring& err);
+bool GameCfgRestore(const GameInfo& g, std::wstring& err);
+std::wstring GameCfgDryRun(const GameInfo& g);   // что изменится, без записи
+std::wstring PickGameExe(HWND owner);
+bool AddCustomGame(const std::wstring& exe, std::wstring& err);
+void RemoveCustomGame(const std::wstring& exe);
 std::wstring SteamPath();
+std::vector<std::wstring> SteamLibraryPaths();
 
 // ============================================================ Fortnite
 struct FortniteInfo {
     bool iniFound = false, running = false, backup = false;
-    bool perfMode = false, fpsCapped = false, vsync = false, fullscreen = false, nanite = false, rayTracing = false, mouseAccel = false;
+    bool perfMode = false, fpsCapped = false, vsync = false, fullscreen = false, nanite = false, rayTracing = false, mouseAccel = false, lateGame = false;
     std::wstring iniPath, installDir, mode, fpsLimit, window, quality, resolution;
     int shadow = -1, view = -1;
     float qualityAvg = -1;
 };
 FortniteInfo FortniteScan();
 bool FortniteApplyMax(std::wstring& err);
+bool FortniteApplyLate(int fpsCap, std::wstring& err);   // профиль для финальных зон; fpsCap 0 — без лимита
 bool FortniteRestore(std::wstring& err);
 bool FortniteSelfTest(const std::wstring& copyPath, std::wstring& report);
 bool ProcessRunning(const wchar_t* exe);
@@ -204,6 +216,12 @@ std::wstring DesktopPath();
 bool     MemListInfo(uint64_t& freeB, uint64_t& standbyB);
 uint64_t PurgeStandbyMemory(bool lowOnly, std::wstring& msg);
 bool AutoRamEnabled(); int AutoRamRuns(); void SetAutoRam(bool on);
+// «Режим матча»: пока запущена игра, фоновые браузеры и лаунчеры работают с пониженным приоритетом
+void SetMatchGames(const std::vector<GameInfo>& games);
+bool MatchModeOn(); void SetMatchMode(bool on);   // off — сразу вернуть приоритеты
+std::wstring MatchGame(); int MatchLowered();     // запущенная игра и сколько процессов понижено
+int MatchSelfTest(DWORD pid, bool restore);       // для самотеста: понизить или вернуть один процесс
+std::wstring MatchDetect(int& background);        // какая игра запущена и сколько фоновых процессов (ничего не меняет)
 bool  TimerResHeld(); float TimerResCurrentMs(); bool SetTimerResHold(bool on);
 std::vector<std::wstring> RunningBackgroundApps();
 int  KillBackgroundApps();
@@ -223,4 +241,21 @@ bool CreateDesktopShortcut();
 void RebuildIconCache();
 bool ScheduleShutdown(int minutes, bool reboot);   // minutes <= 0 — отменить
 int  ShutdownSecondsLeft(bool* reboot = nullptr);
+// интернет (tools.cpp)
+struct NetConn { std::wstring name, alias; bool wifi = false, ethernet = false, virt = false; uint64_t speed = 0; };
+std::vector<NetConn> ActiveConnections();         // подключения со шлюзом, сначала настоящие адаптеры
+struct SpeedResult { double mbps = 0, mb = 0; int ping = -1, jitter = -1, loss = 0; std::wstring err; };
+SpeedResult SpeedTest(std::function<void(double mbps, int pct)> progress);   // загрузка с speed.cloudflare.com
+int  FastestDns(const std::vector<int>& lat);     // номер пресета DNS с наименьшей задержкой или -1
+
+// ============================================================ возможные проблемы (problems.cpp)
+enum { FIX_NONE, FIX_TASK, FIX_PAGE, FIX_OPEN };
+struct Problem {
+    std::wstring id, title, desc, fixLabel, target;   // target: страница (clean, startup, fortnite, net) или что открыть («программа|аргументы»)
+    int level = 1, kind = FIX_NONE;                    // level: 2 — важно, 1 — желательно
+    bool confirm = false, reboot = false;
+    std::function<bool(std::wstring& err)> fix;        // для FIX_TASK, выполняется в фоне
+};
+std::vector<Problem> DetectProblems();
+bool SetMaxRefreshRate(std::wstring& err);
 int  ResetInputDefaults();   // стандартные настройки клавиатуры и мыши, возвращает число изменённых параметров

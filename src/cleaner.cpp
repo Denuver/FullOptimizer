@@ -99,8 +99,23 @@ static void SetSvcRunning(const std::wstring& name, bool run) {
     CloseServiceHandle(scm);
 }
 
+// «Очистка диска» Windows (cleanmgr): только безопасные разделы, без «Загрузок» и корзины
+static const wchar_t* VC = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VolumeCaches";
+static const wchar_t* CLEANMGR_SETS[] = { L"Previous Installations", L"Update Cleanup", L"Windows Upgrade Log Files", L"Temporary Setup Files", L"Delivery Optimization Files",
+    L"Device Driver Packages", L"Setup Log Files", L"System error memory dump files", L"System error minidump files", L"Windows Error Reporting Files",
+    L"Old ChkDsk Files", L"D3D Shader Cache", L"Downloaded Program Files", L"Temporary Files", L"Windows Defender", L"Diagnostic Data Viewer database files" };
+static uint64_t FreeOnSystemDrive() {
+    ULARGE_INTEGER f{}; GetDiskFreeSpaceExW(ExpandEnv(L"%SystemDrive%\\").c_str(), &f, nullptr, nullptr); return f.QuadPart;
+}
+static void RunCleanMgr() {
+    std::vector<std::wstring> set;
+    for (auto h : CLEANMGR_SETS) if (RegKeyExists(HKEY_LOCAL_MACHINE, std::wstring(VC) + L"\\" + h)) { RegWriteDword(HKEY_LOCAL_MACHINE, std::wstring(VC) + L"\\" + h, L"StateFlags4242", 2); set.push_back(h); }
+    RunHidden(L"cleanmgr.exe /sagerun:4242", nullptr, 45 * 60000);
+    for (auto& h : set) RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, (std::wstring(VC) + L"\\" + h).c_str(), L"StateFlags4242");
+}
+
 int64_t MeasureCleaner(Cleaner& c) {
-    if (c.special == 2) return c.size = -1;
+    if (c.special == 2 || c.special == 4) return c.size = -1;
     if (c.special == 1) {
         SHQUERYRBINFO qi{ sizeof qi };
         return c.size = SUCCEEDED(SHQueryRecycleBinW(nullptr, &qi)) ? qi.i64Size : 0;
@@ -112,6 +127,14 @@ int64_t MeasureCleaner(Cleaner& c) {
 
 uint64_t RunCleaner(Cleaner& c) {
     if (c.special == 2) { RunHidden(L"ipconfig.exe /flushdns"); return 0; }
+    if (c.special == 3 || c.special == 4) {   // результат считаем по свободному месту на диске C:
+        uint64_t f0 = FreeOnSystemDrive();
+        if (c.special == 3) RunCleanMgr();
+        else RunHidden(L"Dism.exe /Online /Cleanup-Image /StartComponentCleanup", nullptr, 60 * 60000);
+        uint64_t f1 = FreeOnSystemDrive();
+        MeasureCleaner(c);
+        return f1 > f0 ? f1 - f0 : 0;
+    }
     int64_t before = MeasureCleaner(c);
     if (c.special == 1) SHEmptyRecycleBinW(nullptr, nullptr, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND);
     else {
@@ -141,7 +164,7 @@ static Cleaner& AddC(const wchar_t* title, const wchar_t* desc, bool sel, std::f
 }
 
 void InitCleaners() {
-    g_cleaners.clear(); g_cleaners.reserve(32);
+    g_cleaners.clear(); g_cleaners.reserve(48);
     AddC(L"Временные файлы пользователя", L"%TEMP% — мусор от установщиков и программ", true,
         [] { return E({ L"%TEMP%" }); });
     AddC(L"Временные файлы Windows", L"C:\\Windows\\Temp", true,
@@ -207,6 +230,38 @@ void InitCleaners() {
     AddC(L"Старые журналы установки и обновлений", L"Логи setupapi, Windows Update, MeasuredBoot и службы восстановления обновлений", false,
         [] { return E({ L"%WINDIR%\\inf\\setupapi.*.log", L"%WINDIR%\\SoftwareDistribution\\DataStore\\Logs", L"%WINDIR%\\Logs\\WindowsUpdate",
                         L"%WINDIR%\\Logs\\MeasuredBoot", L"%WINDIR%\\Logs\\SIH", L"%WINDIR%\\Logs\\waasmedic" }); });
+
+    // ---------------- глубокая очистка: дольше, но освобождает гигабайты
+    {
+        auto& c = AddC(L"Старая Windows и остатки обновлений", L"Папка Windows.old, заменённые обновления, старые версии драйверов, журналы установки. Через «Очистку диска» Windows, 5–30 минут", false,
+            [] { return E({ L"%SystemDrive%\\Windows.old", L"%SystemDrive%\\$Windows.~BT", L"%SystemDrive%\\$Windows.~WS" }); });
+        c.special = 3; c.deep = true;
+    }
+    {
+        auto& c = AddC(L"Хранилище компонентов WinSxS", L"Сжатие и удаление заменённых системных компонентов (DISM). Обновления по-прежнему можно удалить. 5–30 минут", false,
+            [] { return std::vector<std::wstring>{}; });
+        c.special = 4; c.deep = true;
+    }
+    AddC(L"Кэш шейдеров Steam", L"Папка shadercache во всех библиотеках Steam. Игры пересоберут шейдеры при первом запуске", false,
+        [] { std::vector<std::wstring> v; for (auto& l : SteamLibraryPaths()) v.push_back(l + L"\\steamapps\\shadercache"); return v; }).deep = true;
+    AddC(L"Логи и краш-отчёты игр на Unreal Engine", L"Папки Saved\\Logs и Saved\\Crashes игр в AppData (Fortnite, PUBG, Marvel Rivals и др.). Сохранения и настройки не трогаются", false,
+        [] {
+            std::vector<std::wstring> v;
+            for (auto& d : SubDirs(ExpandEnv(L"%LOCALAPPDATA%"))) for (auto s : { L"\\Saved\\Logs", L"\\Saved\\Crashes" }) if (IsDir(d + s)) v.push_back(d + s);
+            return v;
+        }).deep = true;
+    AddC(L"Кэш обновлений установщиков ($PatchCache$)", L"Копии файлов, которые Windows Installer хранит для исправлений программ. Microsoft разрешает удалять эту папку", false,
+        [] { return E({ L"%WINDIR%\\Installer\\$PatchCache$" }); }).deep = true;
+    AddC(L"Временные файлы других пользователей", L"Папки Temp в профилях остальных учётных записей этого ПК", false,
+        [] {
+            std::vector<std::wstring> v; std::wstring me = ExpandEnv(L"%USERPROFILE%");
+            for (auto& d : SubDirs(ExpandEnv(L"%SystemDrive%\\Users"))) if (!IEq(d, me) && IsDir(d + L"\\AppData\\Local\\Temp")) v.push_back(d + L"\\AppData\\Local\\Temp");
+            return v;
+        }).deep = true;
+    AddC(L"Журналы OneDrive, Office и Windows Defender", L"Логи синхронизации и история проверок — только для диагностики", false,
+        [] { return E({ L"%LOCALAPPDATA%\\Microsoft\\OneDrive\\logs", L"%LOCALAPPDATA%\\Microsoft\\Office\\OTele", L"%TEMP%\\Diagnostics",
+                        L"%ProgramData%\\Microsoft\\Windows Defender\\Scans\\History\\Service\\DetectionHistory" }); }).deep = true;
+
     AddC(L"Корзина", L"Файлы будут удалены безвозвратно", false, [] { return std::vector<std::wstring>{}; }).special = 1;
     AddC(L"Сбросить DNS-кэш", L"Помогает, если какой-то сайт или сервер «не находится»", true, [] { return std::vector<std::wstring>{}; }).special = 2;
 }

@@ -134,6 +134,7 @@ FortniteInfo FortniteScan() {
 
     fi.shadow = IntOr(ini.Get(SG, L"sg.ShadowQuality"), -1);
     fi.view = IntOr(ini.Get(SG, L"sg.ViewDistanceQuality"), -1);
+    fi.lateGame = fi.perfMode && fi.view == 0 && fi.shadow == 0 && IntOr(ini.Get(SG, L"sg.TextureQuality"), -1) == 0 && IntOr(ini.Get(SG, L"sg.EffectsQuality"), -1) == 0;
     int sum = 0, n = 0;
     for (auto k : { L"sg.ViewDistanceQuality", L"sg.AntiAliasingQuality", L"sg.ShadowQuality", L"sg.GlobalIlluminationQuality", L"sg.ReflectionQuality",
                     L"sg.PostProcessQuality", L"sg.TextureQuality", L"sg.EffectsQuality", L"sg.FoliageQuality", L"sg.ShadingQuality" }) {
@@ -145,12 +146,8 @@ FortniteInfo FortniteScan() {
     return fi;
 }
 
-bool FortniteApplyMax(std::wstring& err) {
-    if (ProcessRunning(L"FortniteClient-Win64-Shipping.exe")) { err = L"Закройте Fortnite — игра перезапишет настройки при выходе"; return false; }
-    Ini ini;
-    if (!ini.Load(IniPath())) { err = L"Файл настроек Fortnite не найден — запустите игру хотя бы раз"; return false; }
-    CopyFileW(IniPath().c_str(), BakPath().c_str(), TRUE);   // копия ваших исходных настроек (создаётся один раз)
-
+// общая часть профилей; late — дополнительно для финальных зон
+static void FillProfile(Ini& ini, bool late, int fpsCap) {
     // режим производительности = DX11 + уровень ES3.1
     ini.Set(RHI, L"PreferredRHI", L"dx11");
     ini.Set(RHI, L"PreferredFeatureLevel", L"es31");
@@ -161,26 +158,41 @@ bool FortniteApplyMax(std::wstring& err) {
     ini.Set(FGS, L"bRayTracing", L"False");
     ini.Set(FGS, L"bShowFPS", L"True");
     ini.Set(FGS, L"bDisableMouseAcceleration", L"True");
-    ini.Set(FGS, L"FrameRateLimit", L"0.000000");
+    ini.Set(FGS, L"FrameRateLimit", Fmt(L"%d.000000", fpsCap));
     ini.Set(FGS, L"PreferredFullscreenMode", L"0");
     ini.Set(FGS, L"LastConfirmedFullscreenMode", L"0");
 
     ini.Set(SG, L"sg.ResolutionQuality", L"100");
-    ini.Set(SG, L"sg.ViewDistanceQuality", L"2");     // дальность оставляем высокой — видно противников
+    ini.Set(SG, L"sg.ViewDistanceQuality", late ? L"0" : L"2");     // «Максимум FPS» оставляет дальность высокой
     ini.Set(SG, L"sg.AntiAliasingQuality", L"0");
     ini.Set(SG, L"sg.ShadowQuality", L"0");
     ini.Set(SG, L"sg.GlobalIlluminationQuality", L"0");
     ini.Set(SG, L"sg.ReflectionQuality", L"0");
     ini.Set(SG, L"sg.PostProcessQuality", L"0");
-    ini.Set(SG, L"sg.TextureQuality", L"1");
+    ini.Set(SG, L"sg.TextureQuality", late ? L"0" : L"1");
     ini.Set(SG, L"sg.EffectsQuality", L"0");
     ini.Set(SG, L"sg.FoliageQuality", L"0");
     ini.Set(SG, L"sg.ShadingQuality", L"0");
     ini.Set(SG, L"sg.LandscapeQuality", L"0");
-
+    if (late) {   // эти ключи есть не во всех версиях игры — меняем, только если игра сама их записала
+        auto setIf = [&](const wchar_t* k, const wchar_t* v) { if (!ini.Get(FGS, k).empty()) ini.Set(FGS, k, v); };
+        setIf(L"bShowGrass", L"False");
+        setIf(L"DesiredGlobalIlluminationQuality", L"0");
+        setIf(L"DesiredReflectionQuality", L"0");
+    }
+}
+static bool ApplyProfile(bool late, int fpsCap, std::wstring& err) {
+    if (ProcessRunning(L"FortniteClient-Win64-Shipping.exe")) { err = L"Закройте Fortnite — игра перезапишет настройки при выходе"; return false; }
+    Ini ini;
+    if (!ini.Load(IniPath())) { err = L"Файл настроек Fortnite не найден — запустите игру хотя бы раз"; return false; }
+    CopyFileW(IniPath().c_str(), BakPath().c_str(), TRUE);   // копия ваших исходных настроек (создаётся один раз)
+    if (GetFileAttributesW(BakPath().c_str()) == INVALID_FILE_ATTRIBUTES) { err = L"Не удалось сохранить копию настроек — файл не изменён"; return false; }
+    FillProfile(ini, late, fpsCap);
     if (!ini.Save(IniPath())) { err = L"Не удалось записать файл настроек"; return false; }
     return true;
 }
+bool FortniteApplyMax(std::wstring& err) { return ApplyProfile(false, 0, err); }
+bool FortniteApplyLate(int fpsCap, std::wstring& err) { return ApplyProfile(true, fpsCap, err); }
 
 bool FortniteRestore(std::wstring& err) {
     if (ProcessRunning(L"FortniteClient-Win64-Shipping.exe")) { err = L"Закройте Fortnite"; return false; }
@@ -202,5 +214,12 @@ bool FortniteSelfTest(const std::wstring& copyPath, std::wstring& report) {
     report = Fmt(L"lines %d→%d, RHI=%s FL=%s Shadow=%s New=%s FPS=%s",
                  (int)a.lines.size(), (int)c.lines.size(), c.Get(RHI, L"PreferredRHI").c_str(), c.Get(RHI, L"PreferredFeatureLevel").c_str(),
                  c.Get(SG, L"sg.ShadowQuality").c_str(), c.Get(L"NewSection", L"Key").c_str(), c.Get(FGS, L"FrameRateLimit").c_str());
+    // профиль Late Game на копии: сколько строк изменилось, повторное применение ничего не меняет
+    Ini l0; l0.Load(IniPath()); Ini l1 = l0; FillProfile(l1, true, 165); l1.Save(copyPath);
+    Ini l2; l2.Load(copyPath); Ini l3 = l2; FillProfile(l3, true, 165);
+    report += Fmt(L"\r\nlate game (на копии): строк %d→%d, FPS=%s View=%s Tex=%s Grass %s→%s GI %s→%s, повтор без изменений=%d, чтение=запись=%d",
+                  (int)l0.lines.size(), (int)l1.lines.size(), l2.Get(FGS, L"FrameRateLimit").c_str(), l2.Get(SG, L"sg.ViewDistanceQuality").c_str(), l2.Get(SG, L"sg.TextureQuality").c_str(),
+                  l0.Get(FGS, L"bShowGrass").c_str(), l2.Get(FGS, L"bShowGrass").c_str(), l0.Get(FGS, L"DesiredGlobalIlluminationQuality").c_str(), l2.Get(FGS, L"DesiredGlobalIlluminationQuality").c_str(),
+                  l2.lines == l3.lines, l1.lines == l2.lines);
     return true;
 }
