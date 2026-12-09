@@ -49,8 +49,12 @@ static const Theme THEMES[] = {
 };
 int ThemeCount() { return (int)(sizeof THEMES / sizeof THEMES[0]); }
 const Theme& ThemeAt(int i) { return THEMES[(i >= 0 && i < ThemeCount()) ? i : 0]; }
-void ApplyTheme(int i) {
-    const Theme& t = ThemeAt(i);
+// сезонная тема: включается сама с 1 декабря (см. main.cpp), в общий список не входит
+static const Theme NEWYEAR =
+    { L"Новогодняя",    L"Ночь, огоньки гирлянды и снег", 0x0A0F1E, 0x0D1326, 0x121A30, 0x17213B, 0x22304D, 0x22304D, 0xFF3D5A, 0xFFC247, 0x1B2D5C, 0x0F4A44 };
+const Theme& NewYearTheme() { return NEWYEAR; }
+void ApplyTheme(int i) { ApplyThemeData(ThemeAt(i)); }
+void ApplyThemeData(const Theme& t) {
     BG = t.bg; SIDE = t.side; CARD = t.card; CARD2 = t.card2; BORDER = t.border; TRACK = t.track;
     ACC1 = t.acc1; ACC2 = t.acc2; HERO1 = t.hero1; HERO2 = t.hero2;
     g_themeDirty = true;
@@ -100,6 +104,7 @@ void CreateResources() {
     g_themeDirty = false;
 }
 void ReleaseResources() {
+    ReleaseFestive();
     if (g_brush) g_brush->Release(), g_brush = nullptr;
     if (g_accent) g_accent->Release(), g_accent = nullptr;
     if (g_layer) g_layer->Release(), g_layer = nullptr;
@@ -198,6 +203,123 @@ void Circle(float cx, float cy, float rad, D2D1_COLOR_F c) {
 }
 void LineH(float x0, float x1, float y, D2D1_COLOR_F c) {
     g_brush->SetColor(c); rt->DrawLine({ x0, y }, { x1, y }, g_brush, 1.f);
+}
+
+// ------------------------------------------------------------ новогоднее: снег, гирлянда, снег на логотипе
+namespace {
+struct Flake { float x, y, r, vy, ph, amp, fq, a; };
+std::vector<Flake> g_flakes;
+uint32_t g_rng = 0x9E3779B9u;
+float Rnd() { g_rng = g_rng * 1664525u + 1013904223u; return (g_rng >> 8) / 16777216.f; }
+void NewFlake(Flake& f, float w, float h, bool anywhere) {
+    float u = Rnd();
+    f.r = 0.8f + 2.3f * u * u;                       // мелких больше, крупные — «ближе»
+    f.x = Rnd() * w;
+    f.y = anywhere ? Rnd() * h : -6.f - Rnd() * 40.f;
+    f.vy = 16.f + f.r * 15.f + Rnd() * 10.f;         // крупные падают быстрее
+    f.ph = Rnd() * 6.2832f; f.amp = 6.f + f.r * 7.f; f.fq = 0.5f + Rnd() * 0.9f;
+    f.a = (std::min)(0.92f, 0.32f + f.r * 0.2f);
+}
+float g_snowT = 0, g_garlandT = 0;
+const uint32_t kBulbs[5] = { 0xFF4D5E, 0xFFC247, 0x3DDC97, 0x5CB8FF, 0xFF7AD9 };
+// Снежинки и лампочки — готовые картинки-«точки» (ядро + мягкое свечение): DrawBitmap почти бесплатен,
+// а каждый FillEllipse Direct2D обсчитывает заново — при 200 снежинках это заметная нагрузка.
+ID2D1Bitmap* g_dots[6] = {};            // 0 — белая, 1..5 — цвета гирлянды
+ID2D1RenderTarget* g_dotsRt = nullptr;  // для какой цели рисования созданы
+ID2D1Bitmap* MakeDot(uint32_t rgb) {
+    const int N = 64;
+    std::vector<uint32_t> px(N * N);
+    float cr = ((rgb >> 16) & 255) / 255.f, cg = ((rgb >> 8) & 255) / 255.f, cb = (rgb & 255) / 255.f;
+    for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++) {
+            float d = std::hypot(x + 0.5f - N / 2.f, y + 0.5f - N / 2.f) / (N / 2.f);   // 0 — центр, 1 — край
+            float core = (std::min)(1.f, (std::max)(0.f, (0.5f - d) / 0.12f));
+            core = core * core * (3 - 2 * core);
+            float halo = d < 1 ? 0.22f * (1 - d) * (1 - d) : 0.f;
+            float a = (std::max)(core, halo);
+            uint32_t A = (uint32_t)(a * 255 + 0.5f), R = (uint32_t)(cr * a * 255 + 0.5f), G = (uint32_t)(cg * a * 255 + 0.5f), B = (uint32_t)(cb * a * 255 + 0.5f);
+            px[y * N + x] = (A << 24) | (R << 16) | (G << 8) | B;   // BGRA с предумноженной альфой
+        }
+    ID2D1Bitmap* b = nullptr;
+    rt->CreateBitmap(D2D1::SizeU(N, N), px.data(), N * 4,
+                     D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), &b);
+    return b;
+}
+bool EnsureDots() {
+    if (g_dotsRt != rt || !g_dots[0]) {
+        ReleaseFestive();
+        g_dotsRt = rt;
+        g_dots[0] = MakeDot(0xFFFFFF);
+        for (int k = 0; k < 5; k++) g_dots[k + 1] = MakeDot(kBulbs[k]);
+    }
+    for (auto* b : g_dots) if (!b) return false;
+    return true;
+}
+// точка радиусом core пикселей (свечение — до 2× core)
+void Dot(int which, float cx, float cy, float core, float opacity) {
+    float k = core * 2.f;
+    rt->DrawBitmap(g_dots[which], D2D1::RectF(cx - k, cy - k, cx + k, cy + k), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+}
+}
+
+void ReleaseFestive() {
+    for (auto& b : g_dots) if (b) b->Release(), b = nullptr;
+    g_dotsRt = nullptr;
+}
+
+void DrawSnow(float w, float h, float step) {
+    if (!EnsureDots()) return;
+    size_t want = (size_t)(std::max)(50.f, (std::min)(200.f, w * h / 6500.f));
+    while (g_flakes.size() < want) { Flake f; NewFlake(f, w, h, true); g_flakes.push_back(f); }
+    if (g_flakes.size() > want) g_flakes.resize(want);
+    g_snowT += step;
+    for (auto& f : g_flakes) {
+        if (step > 0) {
+            f.y += f.vy * step;
+            f.x += (std::cos(g_snowT * f.fq + f.ph) * f.amp + 5.f) * step;   // покачивание и лёгкий ветер
+            if (f.x > w + 6) f.x -= w + 12; else if (f.x < -6) f.x += w + 12;
+            if (f.y > h + 6) NewFlake(f, w, h, false);
+        }
+        Dot(0, f.x, f.y, f.r, f.a);
+    }
+}
+
+void DrawGarland(float x0, float x1, float y, float step) {
+    if (!EnsureDots()) return;
+    g_garlandT += step;
+    int n = (std::max)(1, (int)((x1 - x0) / 74.f));
+    float span = (x1 - x0) / n, sag = 9.f;
+    g_brush->SetColor(C(0x3A4258, 0.9f));
+    for (int k = 0; k < n; k++) {   // провод — провисающие дуги между крючками
+        float a = x0 + k * span;
+        D2D1_POINT_2F p0{ a, y };
+        for (int s = 1; s <= 6; s++) {
+            float u = s / 6.f;
+            D2D1_POINT_2F p1{ a + span * u, y + sag * 4 * u * (1 - u) };
+            rt->DrawLine(p0, p1, g_brush, 1.2f);
+            p0 = p1;
+        }
+    }
+    g_brush->SetColor(C(0x2A3042));
+    int i = 0;
+    for (int k = 0; k < n; k++)
+        for (float u : { 0.3f, 0.7f }) {
+            float bx = x0 + k * span + span * u, by = y + sag * 4 * u * (1 - u) + 4.f;
+            float tw = 0.6f + 0.4f * std::sin(g_garlandT * 2.3f + i * 1.93f);   // мерцание, у каждой лампочки своё
+            rt->FillRectangle(D2D1::RectF(bx - 1.5f, by - 5.5f, bx + 1.5f, by - 2.5f), g_brush);   // цоколь
+            Dot(1 + i % 5, bx, by, 3.5f, 0.55f + 0.45f * tw);
+            Dot(0, bx - 1.f, by - 1.f, 0.9f, 0.55f * tw);   // блик
+            i++;
+        }
+}
+
+void SnowCap(R r) {
+    const D2D1_COLOR_F snow = C(0xF4F8FF);
+    float w = r.right - r.left;
+    Fill(Rc(r.left - 1.5f, r.top - 3.5f, w + 3.f, 9.f), snow, 4.5f);
+    Circle(r.left + w * 0.22f, r.top + 5.2f, 3.0f, snow);
+    Circle(r.left + w * 0.55f, r.top + 5.8f, 3.6f, snow);
+    Circle(r.left + w * 0.82f, r.top + 4.8f, 2.6f, snow);
 }
 
 // ------------------------------------------------------------ текст

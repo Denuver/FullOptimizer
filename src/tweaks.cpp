@@ -487,6 +487,7 @@ void InitTweaks() {
     {
         Tweak& t = Add(L"ui.classicmenu", CAT_UI, L"Классическое контекстное меню (Windows 11)",
             L"Правый клик сразу показывает полное меню без пункта «Показать дополнительные параметры». Нужен перезапуск проводника (вкладка «Инструменты»).");
+        t.win11Only = true;
         t.check = [] { return RegKeyExists(HKCU, L"Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32"); };
         t.apply = [] { RegWriteSz(HKCU, L"Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32", L"", L""); };
         t.revert = [] { RegDeleteTreeW(HKCU, L"Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}"); };
@@ -550,6 +551,7 @@ void InitTweaks() {
     {
         Tweak& t = Add(L"priv.recall", CAT_PRIVACY, L"Отключить Recall (снимки экрана ИИ)",
             L"Запрещает функции Windows сохранять снимки экрана для ИИ-поиска по истории (Copilot+ PC).");
+        t.win11Only = true;
         t.rec = true;
         t.reg = { RDx(HKCU, L"Software\\Policies\\Microsoft\\Windows\\WindowsAI", L"DisableAIDataAnalysis", 1) };
     }
@@ -844,6 +846,7 @@ void InitTweaks() {
     {
         Tweak& t = Add(L"ui.endtask", CAT_UI, L"Кнопка «Завершить задачу» на панели задач",
             L"Правый клик по зависшей игре на панели задач → «Завершить задачу». Не нужно открывать диспетчер задач. Windows 11.");
+        t.win11Only = true;
         t.rec = true;
         t.reg = { RDx(HKCU, ADV + L"\\TaskbarDeveloperSettings", L"TaskbarEndTask", 1) };
         t.refresh = Broadcast;
@@ -851,12 +854,14 @@ void InitTweaks() {
     {
         Tweak& t = Add(L"ui.startrec", CAT_UI, L"Убрать рекомендации из меню «Пуск»",
             L"Пропадает блок «Рекомендуем» с рекламой приложений и недавними файлами.");
+        t.win11Only = true;
         t.rec = true;
         t.reg = { RD(HKCU, ADV, L"Start_IrisRecommendations", 0, 1) };
     }
     {
         Tweak& t = Add(L"ui.copilotbtn", CAT_UI, L"Убрать кнопки Copilot и «Чат» с панели задач",
             L"Меньше лишних значков и фоновых процессов WebView.");
+        t.win11Only = true;
         t.rec = true;
         t.reg = { RD(HKCU, ADV, L"ShowCopilotButton", 0, 1), RD(HKCU, ADV, L"TaskbarMn", 0, 1) };
         t.refresh = Broadcast;
@@ -1001,6 +1006,7 @@ void InitTweaks() {
     {
         Tweak& t = Add(L"ui.taskbarleft", CAT_UI, L"Кнопка «Пуск» слева",
             L"Значки панели задач выравниваются по левому краю, как в Windows 10.");
+        t.win11Only = true;
         t.reg = { RD(HKCU, ADV, L"TaskbarAl", 0, 1) };
         t.refresh = Broadcast;
     }
@@ -1025,6 +1031,7 @@ void InitTweaks() {
     {
         Tweak& t = Add(L"ui.gallery", CAT_UI, L"Убрать «Галерею» из проводника",
             L"Пункт «Галерея» пропадает из левой панели проводника Windows 11.");
+        t.win11Only = true;
         t.reg = { RDx(HKCU, L"Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}", L"System.IsPinnedToNameSpaceTree", 0) };
     }
     {
@@ -1402,6 +1409,7 @@ void InitTweaks() {
     {
         Tweak& t = Add(L"ui.compact", CAT_UI, L"Компактный вид проводника",
             L"Меньше отступов между файлами в проводнике Windows 11 — больше файлов на экране.");
+        t.win11Only = true;
         t.reg = { RDx(HKCU, ADV, L"UseCompactMode", 1) };
     }
 

@@ -16,6 +16,8 @@ struct Theme { const wchar_t* name; const wchar_t* desc; uint32_t bg, side, card
 int          ThemeCount();
 const Theme& ThemeAt(int i);
 void         ApplyTheme(int i);       // меняет палитру; градиенты пересоздаются в следующем кадре
+void         ApplyThemeData(const Theme& t);
+const Theme& NewYearTheme();          // сезонная новогодняя тема (не входит в ThemeCount)
 extern bool  animOn, glowOn;          // настройки: анимации и эффекты свечения
 
 // слой с прозрачностью для плавного появления страниц
@@ -46,8 +48,16 @@ void Fill(R r, D2D1_COLOR_F c, float rad = 0);
 void Stroke(R r, D2D1_COLOR_F c, float rad = 0, float w = 1);
 void FillGrad(R r, float rad, D2D1_COLOR_F a, D2D1_COLOR_F b, float opacity = 1.f);
 void FillAccent(R r, float rad, float opacity = 1.f);
+// фирменный фиолетовый — логотипы программ, совпадает с иконками .ico (не зависит от темы)
+constexpr uint32_t BRAND1 = 0xA970FF, BRAND2 = 0x6A2BD9;
+inline void FillBrand(R r, float rad, float opacity = 1.f) { FillGrad(r, rad, C(BRAND1), C(BRAND2), opacity); }
 void Circle(float cx, float cy, float rad, D2D1_COLOR_F c);
 void LineH(float x0, float x1, float y, D2D1_COLOR_F c);
+// новогоднее оформление; step — на сколько секунд сдвинуть анимацию (0 — замерло, окно неактивно)
+void DrawSnow(float w, float h, float step);
+void DrawGarland(float x0, float x1, float y, float step);
+void SnowCap(R r);   // снежная шапка на квадратном логотипе
+void ReleaseFestive();   // картинки снежинок (вызывается из ReleaseResources)
 
 enum { AL_LEFT, AL_CENTER, AL_RIGHT };
 enum Font { F_TEXT, F_ICON, F_MONO };

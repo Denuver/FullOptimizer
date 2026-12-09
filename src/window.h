@@ -49,6 +49,18 @@ template <class RT> inline void SyncTargetSize(HWND h, RT* target) {
     if (ps.width != (UINT32)rc.right || ps.height != (UINT32)rc.bottom) target->Resize(D2D1::SizeU(rc.right, rc.bottom));
 }
 
+// Маленький экран (ноутбук 1366×768 с масштабом 125% и т.п.): во сколько раз уменьшить интерфейс,
+// чтобы минимальное окно поместилось в рабочую область монитора. 1 — уменьшать не нужно.
+inline float FitScale(HWND h, float scale, float minW, float minH, const RECT* target = nullptr) {
+    MONITORINFO mi{ sizeof mi };
+    GetMonitorInfoW(target ? MonitorFromRect(target, MONITOR_DEFAULTTONEAREST) : MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
+    float aw = (float)(mi.rcWork.right - mi.rcWork.left), ah = (float)(mi.rcWork.bottom - mi.rcWork.top);
+    float k = aw / (minW * scale), k2 = ah / (minH * scale);
+    if (k2 < k) k = k2;
+    if (k > 1.f) k = 1.f;
+    return k < 0.6f ? 0.6f : k;
+}
+
 // Начальный размер: желаемый, но не больше рабочей области монитора; окно по центру.
 inline void PlaceInitial(HWND h, float wantW, float wantH, float scale) {
     HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY);

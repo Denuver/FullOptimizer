@@ -13,7 +13,7 @@
 
 // ============================================================ о программе
 #define APP_NAME    L"FullOptimizer"
-#define APP_VERSION L"2.7"
+#define APP_VERSION L"2.8"
 #define APP_AUTHOR  L"Denuver"
 #define APP_GITHUB  L"https://github.com/Denuver"
 
@@ -52,6 +52,8 @@ void BackupPut(const std::wstring& kind, const std::wstring& tweak, const std::v
 void BackupErase(const std::wstring& kind, const std::wstring& tweak);
 struct BackupRec { std::wstring kind, tweak; std::vector<std::wstring> f; };
 std::vector<BackupRec>& BackupRecs();
+std::wstring BackupFilePath();   // где лежит backup.dat (рядом с exe или в ProgramData)
+bool InstallWinget(std::wstring& err);   // поставить winget официальным способом Microsoft (PowerShell-модуль WinGet.Client)
 
 // ============================================================ твики
 enum DefKind { DEF_DELETE, DEF_DWORD, DEF_SZ };
@@ -76,6 +78,7 @@ struct Tweak {
     int  cat = 0, risk = RISK_SAFE;
     bool rec = false, desktopOnly = false, reboot = false;
     bool manualRevert = false;                 // не откатывается массово (удалённые приложения)
+    bool win11Only = false;                    // есть только в Windows 11 — на Windows 10 скрыт
     std::vector<RegOp> reg;
     std::vector<SvcOp> svc;
     std::vector<PowOp> pow;
@@ -259,3 +262,6 @@ struct Problem {
 std::vector<Problem> DetectProblems();
 bool SetMaxRefreshRate(std::wstring& err);
 int  ResetInputDefaults();   // стандартные настройки клавиатуры и мыши, возвращает число изменённых параметров
+
+// совместимость с разными версиями Windows (подключать после windows.h)
+#include "compat.h"

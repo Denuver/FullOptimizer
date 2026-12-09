@@ -315,11 +315,53 @@ static void NavItem(int page, const wchar_t* icon, const std::wstring& label, fl
 }
 static void SectionLabel(const wchar_t* s, float y) { Text(s, Rc(28, y, 200, 24), 10.5f, C(DIM), 700, AL_LEFT, true); }
 
+// ============================================================ Новый год: с 1 декабря по 14 января (Старый Новый год)
+// Тема и снег включаются сами; выключенные в «Оформлении» не возвращаются до следующего декабря.
+static bool g_nyOn = true, g_snowOn = true, g_nyHello = false;
+static int g_nyForce = -1;          // скриншоты: 1 — сезон, 0 — не сезон
+static bool g_festTimer = false;    // таймер кадров для снега и гирлянды
+static bool NewYearSeason() {
+    if (g_nyForce >= 0) return g_nyForce == 1;
+    SYSTEMTIME st; GetLocalTime(&st);
+    return st.wMonth == 12 || (st.wMonth == 1 && st.wDay <= 14);
+}
+static int SeasonYear() { SYSTEMTIME st; GetLocalTime(&st); return st.wMonth == 12 ? st.wYear : st.wYear - 1; }   // зима 2026/27 → 2026
+static bool NewYearThemeActive() { return g_nyOn && NewYearSeason(); }
+static bool SnowActive() { return g_snowOn && NewYearSeason(); }
+// двигаем снег только в активном окне: свёрнутое или фоновое (например, за игрой) не тратит ресурсы
+static bool g_snowTest = false;   // --snowtest: снег идёт и без фокуса (замер нагрузки)
+static bool FestiveMoving() { return g_hwnd && !IsIconic(g_hwnd) && (GetForegroundWindow() == g_hwnd || g_snowTest); }
+// сколько секунд сдвинуть снег в этом кадре: свои часы, кадры снега идут без BeginFrame; 0 — окно неактивно
+static float FestiveStep() {
+    static LARGE_INTEGER last{}, freq{};
+    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    float s = last.QuadPart ? (float)(now.QuadPart - last.QuadPart) / (float)freq.QuadPart : 0.f;
+    last = now;
+    return FestiveMoving() ? std::min(s, 0.05f) : 0.f;
+}
+// в окне снег рисуется поверх кэша кадра (Render), в скриншотах — прямо в DrawApp
+static bool g_festCompose = false;
+static void DrawFestive(bool garland) {
+    float st = FestiveStep();
+    if (garland && NewYearThemeActive()) DrawGarland(12, W - 150, 0, st);
+    if (SnowActive()) DrawSnow(W, H, st);
+}
+static void UpdateFestiveTimer() {
+    bool snow = SnowActive(), any = snow || NewYearThemeActive();
+    bool want = any && FestiveMoving();
+    static UINT period = 0;
+    UINT p = snow ? 16 : 66;   // снег — ~60 кадров/с, одна гирлянда мерцает медленно — 15
+    if (want && (!g_festTimer || p != period)) { SetTimer(g_hwnd, 2, p, nullptr); period = p; g_festTimer = true; }
+    else if (!want && g_festTimer) { KillTimer(g_hwnd, 2); g_festTimer = false; }
+}
+
 static void DrawSidebar() {
     Fill(Rc(0, 0, SIDEW, H), C(SIDE));
     Fill(Rc(SIDEW - 1, 0, 1, H), C(BORDER, 0.7f));
-    FillAccent(Rc(24, 22, 42, 42), 12);
+    FillBrand(Rc(24, 22, 42, 42), 12);
     Text(L"\xE945", Rc(24, 22, 42, 42), 20, C(0xFFFFFF), 400, AL_CENTER, true, false, F_ICON);
+    if (NewYearThemeActive()) SnowCap(Rc(24, 22, 42, 42));
     Text(L"FullOptimizer", Rc(78, 22, 170, 24), 17, C(TEXT), 700, AL_LEFT, true);
     {   // версия и автор — клик открывает GitHub создателя
         R lr = Rc(78, 44, 170, 20);
@@ -864,14 +906,18 @@ static void PageInstall() {
 
     if (g_winget != 1) {
         bool missing = g_winget == 0;
-        std::wstring note = missing ? L"Не найден Windows Package Manager (winget). Установите «Установщик приложений» из Microsoft Store."
+        std::wstring note = missing ? L"Не найден Windows Package Manager (winget) — без него магазин не работает. Программа может установить его сама (официальный способ Microsoft, 1–5 минут)."
                                     : L"Проверяем, какие программы уже установлены и для каких есть обновления…";
         R nr = Rc(X0, y, CW, 46);
         Fill(nr, C(missing ? 0x2A2314 : CARD), 12); Stroke(nr, C(missing ? 0x4A3B1C : BORDER), 12);
         if (missing) Text(L"\xE7BA", Rc(X0 + 18, y, 20, 46), 14, C(YELLOW), 400, AL_LEFT, true, false, F_ICON); else Spinner(X0 + 27, y + 23, 7);
         Text(note, Rc(X0 + 48, y, CW - 260, 46), 12.5f, C(0xD5D8E2), 400, AL_LEFT, true);
-        if (missing && Button(Id(L"getwinget"), Rc(X1 - 190, y + 6, 172, 34), L"Открыть Store", BTN_SECONDARY))
-            OpenTarget(L"ms-windows-store://pdp/?productid=9NBLGGH4NNS1");
+        if (missing && Button(Id(L"getwinget"), Rc(X1 - 190, y + 6, 172, 34), L"Установить winget", BTN_PRIMARY, !g_busy))
+            StartTask(L"Устанавливаю winget…", [] {
+                std::wstring e;
+                if (InstallWinget(e)) { Log(L"✔ winget установлен"); g_winget = WingetDetect(); }
+                else { Log(L"✗ " + e); OpenTarget(L"ms-windows-store://pdp/?productid=9NBLGGH4NNS1"); }
+            });
         y += 58;
     }
     SearchBox(Rc(X0, y, CW, 42), L"Поиск: «браузер», «discord», «vpn», «запись экрана», «архиватор»…");
@@ -1107,7 +1153,16 @@ static void SaveSettings() {
     RegWriteDword(HKEY_CURRENT_USER, K, L"NoAnim", animOn ? 0 : 1);
     RegWriteDword(HKEY_CURRENT_USER, K, L"NoGlow", glowOn ? 0 : 1);
     RegWriteDword(HKEY_CURRENT_USER, K, L"Zoom", (DWORD)g_zoomPct);
+    // новогоднее: храним год сезона, в котором выключили — в следующем декабре всё включится снова
+    if (g_nyForce < 0) {
+        DWORD sy = (DWORD)SeasonYear();
+        RegWriteDword(HKEY_CURRENT_USER, K, L"NewYearOff", g_nyOn ? 0 : sy);
+        RegWriteDword(HKEY_CURRENT_USER, K, L"SnowOff", g_snowOn ? 0 : sy);
+        RegWriteDword(HKEY_CURRENT_USER, K, L"NewYearHello", g_nyHello ? sy : 0);
+    }
 }
+// своя тема или новогодняя, если сейчас сезон и она не выключена
+static void ApplyCurrentTheme() { if (NewYearThemeActive()) ApplyThemeData(NewYearTheme()); else ApplyTheme(g_theme); }
 static void LoadSettings() {
     const std::wstring K = L"Software\\PCOptimizer";
     DWORD v;
@@ -1115,7 +1170,22 @@ static void LoadSettings() {
     if (RegReadDword(HKEY_CURRENT_USER, K, L"NoAnim", v)) animOn = v == 0;
     if (RegReadDword(HKEY_CURRENT_USER, K, L"NoGlow", v)) glowOn = v == 0;
     if (RegReadDword(HKEY_CURRENT_USER, K, L"Zoom", v) && v >= 80 && v <= 150) g_zoomPct = (int)v;
-    ApplyTheme(g_theme);
+    DWORD sy = (DWORD)SeasonYear();
+    if (RegReadDword(HKEY_CURRENT_USER, K, L"NewYearOff", v)) g_nyOn = v != sy;
+    if (RegReadDword(HKEY_CURRENT_USER, K, L"SnowOff", v)) g_snowOn = v != sy;
+    if (RegReadDword(HKEY_CURRENT_USER, K, L"NewYearHello", v)) g_nyHello = v == sy;
+    ApplyCurrentTheme();
+}
+// раз в секунду: смена сезона на лету (окно открыто в полночь 1 декабря или 15 января) и приветствие
+static void NewYearTick() {
+    static int last = -1;
+    int s = NewYearSeason() ? 1 : 0;
+    if (last >= 0 && s != last) { g_prevBG = BG; g_themeSwitch++; if (!s) g_nyHello = false; ApplyCurrentTheme(); }
+    last = s;
+    if (s && !g_nyHello && g_ob == OB_NONE) {
+        g_nyHello = true; SaveSettings();
+        ShowToast(L"С наступающим! Снег и новогоднюю тему можно выключить в «Оформлении»", 1);
+    }
 }
 static void SetZoom(int pct);   // реализация рядом с окном
 
@@ -1136,38 +1206,6 @@ static void ThemePreview(R r, const Theme& t) {
 static void PageTheme() {
     float y = PageHeader(L"Оформление", L"Цветовая тема, анимации и размер интерфейса — настройки сохраняются");
     BeginScroll(Id(L"scroll", P_THEME), Rc(X0 - 4, y, CW + 12, Y1 - y));
-    Text(L"ТЕМА", Rc(X0, y, 200, 20), 11, C(DIM), 700, AL_LEFT, true);
-    y += 28;
-    int cols = std::max(2, std::min(4, (int)((CW + 16) / 250)));
-    float cw = (CW - (cols - 1) * 16) / cols, ch = cw * 0.55f + 64;
-    for (int i = 0; i < ThemeCount(); i++) {
-        const Theme& t = ThemeAt(i);
-        float x = X0 + (i % cols) * (cw + 16), yy = y + (i / cols) * (ch + 16);
-        R r = Rc(x, yy, cw, ch);
-        uint64_t id = Id(L"theme", i);
-        bool c = Clickable(id, r);
-        float hv = std::min(HoverAnim(id, r), 1.f);
-        float s = Anim(id ^ 0x55ull, g_theme == i ? 1.f : 0.f, 14.f);
-        R rr = Rc(x, yy - 3 * hv, cw, ch);
-        Fill(rr, Mix(C(CARD), C(CARD2), hv), 16);
-        Stroke(rr, Mix(C(BORDER), C(t.acc1), std::max(s, hv * 0.4f)), 16, 1 + s * 1.5f);
-        ThemePreview(Rc(x + 12, rr.top + 12, cw - 24, cw * 0.55f - 4), t);
-        Text(t.name, Rc(x + 16, rr.top + cw * 0.55f + 14, cw - 60, 22), 14.5f, C(TEXT), 700, AL_LEFT, true);
-        Text(t.desc, Rc(x + 16, rr.top + cw * 0.55f + 36, cw - 32, 18), 11.5f, C(MUTED), 400, AL_LEFT, true);
-        if (s > 0.01f) {
-            Circle(x + cw - 26, rr.top + cw * 0.55f + 26, 11 * s, C(t.acc1));
-            Text(L"\xE73E", Rc(x + cw - 37, rr.top + cw * 0.55f + 15, 22, 22), 10, C(0xFFFFFF, s), 400, AL_CENTER, true, false, F_ICON);
-        }
-        if (c && g_theme != i) {
-            g_prevBG = BG; g_themeSwitch++;
-            g_theme = i; ApplyTheme(i); SaveSettings();
-            ShowToast(std::wstring(L"Тема «") + t.name + L"» применена");
-        }
-    }
-    y += ((ThemeCount() + cols - 1) / cols) * (ch + 16) + 10;
-
-    Text(L"ЭФФЕКТЫ", Rc(X0, y, 200, 20), 11, C(DIM), 700, AL_LEFT, true);
-    y += 28;
     auto row = [&](const wchar_t* icon, const wchar_t* title, const wchar_t* desc, bool& val, const wchar_t* key) {
         R r = Rc(X0, y, CW, 72);
         uint64_t id = Id(L"setrow", (int)(intptr_t)key[0] + (int)wcslen(key));
@@ -1181,6 +1219,51 @@ static void PageTheme() {
         if (c) { val = !val; SaveSettings(); }
         y += 82;
     };
+    if (NewYearSeason()) {   // с 1 декабря по 14 января
+        Text(L"НОВЫЙ ГОД · ДО 14 ЯНВАРЯ", Rc(X0, y, 400, 20), 11, C(DIM), 700, AL_LEFT, true);
+        y += 28;
+        bool was = g_nyOn;
+        row(L"\xE790", L"Новогодняя тема", L"Ночное небо, мерцающая гирлянда и снег на логотипе. Выключите — вернётся ваша тема", g_nyOn, L"newyear");
+        if (was != g_nyOn) {
+            g_prevBG = BG; g_themeSwitch++; ApplyCurrentTheme();
+            ShowToast(g_nyOn ? L"Новогодняя тема включена" : std::wstring(L"Вернулась тема «") + ThemeAt(g_theme).name + L"»");
+        }
+        row(L"\xE753", L"Снег", L"Падающие снежинки поверх окна. Замирают, когда окно свёрнуто или неактивно — в играх не мешают", g_snowOn, L"snow");
+        y += 6;
+    }
+    Text(L"ТЕМА", Rc(X0, y, 200, 20), 11, C(DIM), 700, AL_LEFT, true);
+    y += 28;
+    int cols = std::max(2, std::min(4, (int)((CW + 16) / 250)));
+    float cw = (CW - (cols - 1) * 16) / cols, ch = cw * 0.55f + 64;
+    for (int i = 0; i < ThemeCount(); i++) {
+        const Theme& t = ThemeAt(i);
+        float x = X0 + (i % cols) * (cw + 16), yy = y + (i / cols) * (ch + 16);
+        R r = Rc(x, yy, cw, ch);
+        uint64_t id = Id(L"theme", i);
+        bool c = Clickable(id, r);
+        float hv = std::min(HoverAnim(id, r), 1.f);
+        float s = Anim(id ^ 0x55ull, g_theme == i && !NewYearThemeActive() ? 1.f : 0.f, 14.f);
+        R rr = Rc(x, yy - 3 * hv, cw, ch);
+        Fill(rr, Mix(C(CARD), C(CARD2), hv), 16);
+        Stroke(rr, Mix(C(BORDER), C(t.acc1), std::max(s, hv * 0.4f)), 16, 1 + s * 1.5f);
+        ThemePreview(Rc(x + 12, rr.top + 12, cw - 24, cw * 0.55f - 4), t);
+        Text(t.name, Rc(x + 16, rr.top + cw * 0.55f + 14, cw - 60, 22), 14.5f, C(TEXT), 700, AL_LEFT, true);
+        Text(t.desc, Rc(x + 16, rr.top + cw * 0.55f + 36, cw - 32, 18), 11.5f, C(MUTED), 400, AL_LEFT, true);
+        if (s > 0.01f) {
+            Circle(x + cw - 26, rr.top + cw * 0.55f + 26, 11 * s, C(t.acc1));
+            Text(L"\xE73E", Rc(x + cw - 37, rr.top + cw * 0.55f + 15, 22, 22), 10, C(0xFFFFFF, s), 400, AL_CENTER, true, false, F_ICON);
+        }
+        if (c && (g_theme != i || NewYearThemeActive())) {
+            bool wasNy = NewYearThemeActive();
+            g_prevBG = BG; g_themeSwitch++;
+            g_theme = i; g_nyOn = false; ApplyCurrentTheme(); SaveSettings();   // выбрали свою тему — новогоднюю выключаем
+            ShowToast(std::wstring(L"Тема «") + t.name + L"» применена" + (wasNy ? L" — новогоднюю можно вернуть выше" : L""));
+        }
+    }
+    y += ((ThemeCount() + cols - 1) / cols) * (ch + 16) + 10;
+
+    Text(L"ЭФФЕКТЫ", Rc(X0, y, 200, 20), 11, C(DIM), 700, AL_LEFT, true);
+    y += 28;
     row(L"\xE768", L"Анимации", L"Плавные переходы между страницами, переключатели, кольца и всплывающие уведомления", animOn, L"anim");
     row(L"\xE706", L"Свечение", L"Мягкая подсветка фона на экранах приветствия и в карточках", glowOn, L"glow");
 
@@ -1624,7 +1707,7 @@ static void PageInfo() {
             L"«Ускорители интернета» — скорость канала программой не увеличить." } },
         { L"Безопасность", YELLOW, {
             L"Перед изменениями создаётся точка восстановления (при полной оптимизации — автоматически).",
-            L"Исходное значение каждого параметра сохраняется в backup.dat рядом с программой. Не удаляйте этот файл, пока твики применены.",
+            L"Исходное значение каждого параметра сохраняется в backup.dat рядом с программой (если папка только для чтения — в C:\\ProgramData\\FullOptimizer). Не удаляйте этот файл, пока твики применены.",
             L"Выключение переключателя возвращает старое значение; «Откатить всё» возвращает всё сразу.",
             L"Проверяйте эффект сами: замерьте FPS (CapFrameX, MSI Afterburner) до и после в одной и той же сцене." } },
     };
@@ -1633,7 +1716,7 @@ static void PageInfo() {
         R ar = Rc(X0, y, CW, 104);
         FillGrad(ar, 16, C(HERO1), C(HERO2));
         Stroke(ar, C(0xFFFFFF, 0.06f), 16);
-        FillAccent(Rc(X0 + 24, y + 24, 56, 56), 16);
+        FillBrand(Rc(X0 + 24, y + 24, 56, 56), 16);
         Text(L"\xE945", Rc(X0 + 24, y + 24, 56, 56), 26, C(0xFFFFFF), 400, AL_CENTER, true, false, F_ICON);
         Text(APP_NAME L" " APP_VERSION, Rc(X0 + 98, y + 24, CW - 360, 30), 22, C(0xFFFFFF), 800, AL_LEFT, true);
         Text(L"Создатель — " APP_AUTHOR L"  ·  github.com/Denuver", Rc(X0 + 98, y + 56, CW - 360, 24), 13.5f, C(0xDDE0F5), 500, AL_LEFT, true);
@@ -2530,7 +2613,7 @@ static void ObBackground() {
     Fill(Rc(0, 0, W, H), C(BG));
     Glow(W * 0.16f, H * 0.08f, 560, ACC1, 0.20f);
     Glow(W * 0.92f, H * 0.98f, 600, ACC2, 0.12f);
-    FillAccent(Rc(28, 16, 30, 30), 9);
+    FillBrand(Rc(28, 16, 30, 30), 9);
     Text(L"\xE945", Rc(28, 16, 30, 30), 14, C(0xFFFFFF), 400, AL_CENTER, true, false, F_ICON);
     Text(L"FullOptimizer", Rc(68, 16, 200, 30), 14, C(TEXT), 700, AL_LEFT, true);
     WindowButtons();
@@ -2565,7 +2648,7 @@ static void ObChoose() {
     ObBackground();
     float t = AnimFrom(Id(L"obin"), 0, 1, 7);
     float y = 110 + (1 - t) * 24;
-    FillAccent(Rc(W / 2 - 38, y, 76, 76), 22);
+    FillBrand(Rc(W / 2 - 38, y, 76, 76), 22);
     Text(L"\xE945", Rc(W / 2 - 38, y, 76, 76), 34, C(0xFFFFFF), 400, AL_CENTER, true, false, F_ICON);
     Text(L"Добро пожаловать в FullOptimizer", Rc(0, y + 98, W, 50), 36, C(TEXT, t), 800, AL_CENTER, true);
     Text(L"Как вы хотите настроить компьютер?", Rc(0, y + 150, W, 26), 17, C(MUTED, t), 400, AL_CENTER, true);
@@ -2850,7 +2933,7 @@ static void DrawApp() {
     BeginFrame();
     rt->Clear(C(BG));
     blockInput = g_modal.open;
-    if (g_ob != OB_NONE) { DrawOnboarding(); blockInput = false; DrawModal(); EndFrame(); return; }
+    if (g_ob != OB_NONE) { DrawOnboarding(); blockInput = false; if (!g_festCompose) DrawFestive(false); DrawModal(); EndFrame(); return; }
     DrawSidebar();
     DrawTopBar();
     // плавное появление страницы при переходе
@@ -2876,6 +2959,7 @@ static void DrawApp() {
     else if (g_page == P_PROBLEMS) PageProblems();
     EndFade();
     blockInput = false;
+    if (!g_festCompose) DrawFestive(true);   // скриншоты: гирлянда и снег поверх страницы, под уведомлениями
     // смена темы: старый фон плавно растворяется поверх нового
     if (g_themeSwitch) {
         float tf = AnimFrom(Id(L"themefade", g_themeSwitch), 1.f, 0.f, 7.f);
@@ -2886,6 +2970,12 @@ static void DrawApp() {
     EndFrame();
 }
 
+static ID2D1BitmapRenderTarget* g_frameCache = nullptr;   // последний кадр интерфейса (для кадров снега)
+static bool g_fullDirty = true, g_lastAnimating = true;
+static std::wstring g_frameStatFile;                       // --framestat: для проверки нагрузки
+static int g_statFull = 0, g_statSnow = 0, g_statDirect = 0, g_statDirtyMsg = 0, g_statAnim = 0;
+static std::map<UINT, int> g_statMsgHist;
+static void DropFrameCache() { if (g_frameCache) { g_frameCache->Release(); g_frameCache = nullptr; } g_fullDirty = true; }
 static void Render() {
     if (!g_hrt) {
         RECT rc; GetClientRect(g_hwnd, &rc);
@@ -2896,15 +2986,53 @@ static void Render() {
     }
     SyncTargetSize(g_hwnd, g_hrt);   // холст всегда под размер окна
     { RECT rc; GetClientRect(g_hwnd, &rc); if (rc.right > 0 && rc.bottom > 0) SetLogicalSize(rc.right / g_scale, rc.bottom / g_scale); }
+    auto lost = [] { DropFrameCache(); ReleaseResources(); g_hrt->Release(); g_hrt = nullptr; rt = nullptr; };
+    if (!(SnowActive() || NewYearThemeActive())) {   // обычный режим: рисуем прямо в окно
+        DropFrameCache(); g_festCompose = false; g_statDirect++;
+        g_hrt->BeginDraw();
+        DrawApp();
+        if (g_hrt->EndDraw() == D2DERR_RECREATE_TARGET) lost();
+        return;
+    }
+    // Новый год: интерфейс рисуется в кэш только когда что-то изменилось (ввод, таймер, анимация),
+    // а кадры снега — это копия кэша и снежинки поверх. Иначе весь интерфейс перерисовывался бы 60 раз в секунду.
+    D2D1_SIZE_U px = g_hrt->GetPixelSize();
+    if (g_frameCache) { D2D1_SIZE_U cs = g_frameCache->GetPixelSize(); if (cs.width != px.width || cs.height != px.height) DropFrameCache(); }
+    if (!g_frameCache && FAILED(g_hrt->CreateCompatibleRenderTarget(nullptr, &px, nullptr, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &g_frameCache))) {
+        g_frameCache = nullptr; g_festCompose = false;   // не вышло — рисуем по-старому
+        g_hrt->BeginDraw(); DrawApp();
+        if (g_hrt->EndDraw() == D2DERR_RECREATE_TARGET) lost();
+        return;
+    }
+    g_frameCache->SetDpi(96 * g_scale, 96 * g_scale);
+    g_festCompose = true;
+    if (g_fullDirty || g_lastAnimating) {
+        g_fullDirty = false;
+        rt = g_frameCache;
+        g_frameCache->BeginDraw();
+        DrawApp();
+        HRESULT hr = g_frameCache->EndDraw();
+        rt = g_hrt;
+        g_lastAnimating = animating;
+        g_statFull++; if (animating) g_statAnim++;
+        if (hr == D2DERR_RECREATE_TARGET) { lost(); return; }
+    }
+    g_statSnow++;
+    ID2D1Bitmap* bmp = nullptr;
+    g_frameCache->GetBitmap(&bmp);
     g_hrt->BeginDraw();
-    DrawApp();
-    if (g_hrt->EndDraw() == D2DERR_RECREATE_TARGET) { ReleaseResources(); g_hrt->Release(); g_hrt = nullptr; rt = nullptr; }
+    D2D1_SIZE_F sz = g_hrt->GetSize();
+    g_hrt->DrawBitmap(bmp, D2D1::RectF(0, 0, sz.width, sz.height), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    bmp->Release();
+    DrawFestive(g_ob == OB_NONE && !g_modal.open);   // гирлянду под затемнением диалога не показываем
+    if (g_hrt->EndDraw() == D2DERR_RECREATE_TARGET) lost();
 }
 
 // масштаб интерфейса (Оформление → 90–150%)
 static void SetZoom(int pct) {
     g_zoomPct = pct;
     g_scale = g_dpiScale * pct / 100.f;
+    if (g_hwnd) g_scale *= FitScale(g_hwnd, g_scale, MIN_W, MIN_H);   // маленький экран — уменьшаем интерфейс
     if (g_hrt) g_hrt->SetDpi(96 * g_scale, 96 * g_scale);
     if (!g_hwnd) return;
     RECT rc; GetClientRect(g_hwnd, &rc);
@@ -2918,6 +3046,11 @@ static void SetZoom(int pct) {
 
 // ============================================================ окно
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    // любое событие, кроме кадра снега, — интерфейс мог измениться: следующий кадр рисуем целиком
+    if (m != WM_PAINT && !(m == WM_TIMER && wp == 2)) {
+        g_fullDirty = true;
+        if (!g_frameStatFile.empty() && m != WM_TIMER) { g_statDirtyMsg++; g_statMsgHist[m]++; }
+    }
     switch (m) {
     case WM_NCCALCSIZE: if (wp) return BorderlessCalcSize(h, lp); break;
     case WM_NCHITTEST: {
@@ -2946,6 +3079,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         g_dpiScale = HIWORD(wp) / 96.f;
         g_scale = g_dpiScale * g_zoomPct / 100.f;
         RECT* r = (RECT*)lp;
+        g_scale *= FitScale(h, g_scale, MIN_W, MIN_H, r);
         if (g_hrt) g_hrt->SetDpi(96 * g_scale, 96 * g_scale);
         SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         InvalidateRect(h, nullptr, FALSE);
@@ -2993,7 +3127,21 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_TIMER: {
+        if (wp == 2) { InvalidateRect(h, nullptr, FALSE); return 0; }   // кадр снега и гирлянды
         SampleSys();
+        NewYearTick();
+        if (!g_frameStatFile.empty()) {   // --framestat: кадры за последнюю секунду
+            static int last[5] = {};
+            int cur[5] = { g_statDirect, g_statFull, g_statSnow, g_statAnim, g_statDirtyMsg };
+            std::wstring line = Fmt(L"direct=%d full=%d snow=%d anim=%d msgs=%d move=%d fg=%d", cur[0] - last[0], cur[1] - last[1], cur[2] - last[2], cur[3] - last[3], cur[4] - last[4],
+                                    (int)FestiveMoving(), (int)(GetForegroundWindow() == g_hwnd));
+            for (auto& kv : g_statMsgHist) line += Fmt(L" 0x%X:%d", kv.first, kv.second);
+            line += L"\r\n";
+            g_statMsgHist.clear();
+            for (int k = 0; k < 5; k++) last[k] = cur[k];
+            HANDLE f = CreateFileW(g_frameStatFile.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, 0, nullptr);
+            if (f != INVALID_HANDLE_VALUE) { std::string u = ToUtf8(line); DWORD w; WriteFile(f, u.data(), (DWORD)u.size(), &w, nullptr); CloseHandle(f); }
+        }
         static int tick = 0;
         if (g_page == P_FORTNITE && !g_busy && ++tick % 2 == 0) g_fn = FortniteScan();
         InvalidateRect(h, nullptr, FALSE); return 0;
@@ -3017,9 +3165,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT ps; BeginPaint(h, &ps); EndPaint(h, &ps);
         Render();
+        UpdateFestiveTimer();   // снег идёт только в активном окне
         if (animating) InvalidateRect(h, nullptr, FALSE);
         return 0;
     }
+    case WM_ACTIVATE: InvalidateRect(h, nullptr, FALSE); break;   // перерисовать: снег продолжает или замирает
     case WM_CLOSE:
         if (g_busy) { Log(L"Дождитесь завершения операции"); return 0; }
         DestroyWindow(h); return 0;
@@ -3037,6 +3187,7 @@ static int Screenshots(const std::wstring& dir) {
     ID2D1RenderTarget* wrt = nullptr;
     auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
     if (FAILED(factory->CreateWicBitmapRenderTarget(bmp, props, &wrt))) return 2;
+    g_nyForce = 0; ApplyCurrentTheme();   // обычные снимки — без сезона, новогодние в конце
     rt = wrt; CreateResources();
     auto save = [&](const std::wstring& name) {
         IWICStream* st = nullptr; wic->CreateStream(&st);
@@ -3098,6 +3249,14 @@ static int Screenshots(const std::wstring& dir) {
     Confirm(L"Полная оптимизация", L"Будет создана точка восстановления, применено 30 рекомендуемых твиков и очищен мусор.\n\nВсе изменения можно откатить кнопкой «Откатить всё».", L"Оптимизировать", nullptr);
     for (int k = 0; k < 30; k++) { wrt->BeginDraw(); DrawApp(); wrt->EndDraw(); }
     save(L"modal");
+    g_modal.open = false;
+    // новогоднее оформление (сезон принудительно)
+    g_nyForce = 1; g_nyOn = g_snowOn = true; ApplyCurrentTheme();
+    g_page = P_HOME; settle(); save(L"ny_home");
+    g_page = P_THEME; settle(); save(L"ny_theme");
+    g_page = P_CAT0 + CAT_PERF; settle(); save(L"ny_tweaks");
+    g_ob = OB_CHOOSE; settle(); save(L"ny_onboarding"); g_ob = OB_NONE;
+    g_nyOn = false; ApplyCurrentTheme(); g_page = P_THEME; settle(); save(L"ny_theme_off");
     return 0;
 }
 
@@ -3206,6 +3365,7 @@ static int SelfTest(const std::wstring& outFile) {
 
 // ============================================================ точка входа
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
+    if (!RequireSupportedWindows(L"FullOptimizer")) return 0;
     int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     std::wstring shots, selftest;
     bool noAdmin = false;   // --noadmin: открыть окно без повышения прав (только для проверки интерфейса)
@@ -3217,6 +3377,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
     for (int i = 1; i + 1 < argc; i++) {
         if (!wcscmp(argv[i], L"--shots")) shots = argv[i + 1];
         if (!wcscmp(argv[i], L"--selftest")) selftest = argv[i + 1];
+        if (!wcscmp(argv[i], L"--ny")) g_nyForce = _wtoi(argv[i + 1]) ? 1 : 0;   // проверка: 1 — сезон, 0 — не сезон
+        if (!wcscmp(argv[i], L"--framestat")) g_frameStatFile = argv[i + 1];   // проверка: счётчики кадров раз в секунду
+        if (!wcscmp(argv[i], L"--snowtest")) g_snowTest = _wtoi(argv[i + 1]) != 0;
     }
     if (shots.empty() && selftest.empty() && !noAdmin && !IsAdmin()) {
         wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -3255,6 +3418,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
     g_mainHwnd = g_hwnd;
     g_dpiScale = GetDpiForWindow(g_hwnd) / 96.f;
     g_scale = g_dpiScale * g_zoomPct / 100.f;
+    g_scale *= FitScale(g_hwnd, g_scale, MIN_W, MIN_H);
     BOOL dark = TRUE; DwmSetWindowAttribute(g_hwnd, 20, &dark, sizeof dark);
     int corner = 2; DwmSetWindowAttribute(g_hwnd, 33, &corner, sizeof corner);
     COLORREF border = RGB(0x24, 0x29, 0x38); DwmSetWindowAttribute(g_hwnd, 34, &border, sizeof border);

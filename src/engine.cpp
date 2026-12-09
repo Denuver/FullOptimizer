@@ -197,6 +197,7 @@ bool IsRecommended(const Tweak& t) { return t.rec && !(t.desktopOnly && Sys().la
 bool InFullOptimize(const Tweak& t) { return IsRecommended(t) && t.cat != CAT_APPS && t.cat != CAT_EXPERT; }
 
 bool TweakIsAvailable(Tweak& t) {
+    if (t.win11Only && !IsWin11()) return false;   // настройка есть только в Windows 11
     if (t.check || t.apply) return true;
     bool any = !t.reg.empty() || !t.pow.empty();
     if (t.dyn && !t.dyn().empty()) any = true;

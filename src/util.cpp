@@ -88,6 +88,28 @@ DWORD RunHidden(const std::wstring& cmd, std::wstring* out, DWORD timeoutMs) {
     }
     return code;
 }
+// winget нет на Windows 10 LTSC, старых сборках и урезанных образах. Ставим официальным способом из документации Microsoft:
+// модуль Microsoft.WinGet.Client из PowerShell Gallery и Repair-WinGetPackageManager (скачивает App Installer и зависимости).
+bool InstallWinget(std::wstring& err) {
+    if (RunHidden(L"winget.exe --version", nullptr, 30000) == 0) return true;
+    std::wstring out;
+    RunHidden(L"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"$ProgressPreference='SilentlyContinue'; "
+              L"[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; "
+              L"Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force | Out-Null; "
+              L"Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery -Scope AllUsers | Out-Null; "
+              L"Repair-WinGetPackageManager -AllUsers -Force -Latest\"", &out, 20 * 60000);
+    if (RunHidden(L"winget.exe --version", nullptr, 30000) == 0) return true;
+    // ярлык winget появляется в папке WindowsApps пользователя — она может быть ещё не в PATH этого процесса
+    std::wstring alias = ExpandEnv(L"%LOCALAPPDATA%\\Microsoft\\WindowsApps\\winget.exe");
+    if (GetFileAttributesW(alias.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        std::wstring path(32767, L'\0'); DWORD n = GetEnvironmentVariableW(L"PATH", &path[0], 32767); path.resize(n);
+        SetEnvironmentVariableW(L"PATH", (path + L";" + ExpandEnv(L"%LOCALAPPDATA%\\Microsoft\\WindowsApps")).c_str());
+        if (RunHidden(L"winget.exe --version", nullptr, 30000) == 0) return true;
+    }
+    err = L"не удалось установить winget автоматически — поставьте «Установщик приложений» из Microsoft Store и перезапустите программу";
+    return false;
+}
+
 void RunConsole(const std::wstring& cmd) {
     std::wstring c = L"cmd.exe /k chcp 65001>nul & " + cmd;
     STARTUPINFOW si{ sizeof(si) }; PROCESS_INFORMATION pi{};
@@ -116,7 +138,26 @@ bool IsAdmin() {
 static std::vector<BackupRec> g_bk;
 static bool g_bkLoaded = false;
 static std::wstring g_bkPathOverride;
-static std::wstring BackupPath() { return g_bkPathOverride.empty() ? ExeDir() + L"\\backup.dat" : g_bkPathOverride; }
+// backup.dat — рядом с программой; если там нельзя писать (диск только для чтения, образ сборки, Program Files) —
+// в C:\ProgramData\FullOptimizer. Уже существующий файл всегда важнее.
+static std::wstring BackupPath() {
+    if (!g_bkPathOverride.empty()) return g_bkPathOverride;
+    static std::wstring path;
+    if (path.empty()) {
+        std::wstring local = ExeDir() + L"\\backup.dat";
+        std::wstring dir = ExpandEnv(L"%ProgramData%\\FullOptimizer"), shared = dir + L"\\backup.dat";
+        if (GetFileAttributesW(local.c_str()) != INVALID_FILE_ATTRIBUTES) path = local;
+        else if (GetFileAttributesW(shared.c_str()) != INVALID_FILE_ATTRIBUTES) path = shared;
+        else {
+            std::wstring probe = ExeDir() + L"\\fo_write_test.tmp";
+            HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+            if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); path = local; }
+            else { CreateDirectoryW(dir.c_str(), nullptr); path = shared; }
+        }
+    }
+    return path;
+}
+std::wstring BackupFilePath() { return BackupPath(); }
 void SetBackupPath(const std::wstring& p) { g_bkPathOverride = p; g_bkLoaded = false; }
 
 std::vector<BackupRec>& BackupRecs() { BackupLoad(); return g_bk; }
