@@ -28,26 +28,6 @@
 - «Откатить всё» возвращает все изменения программы.
 - Спорные твики собраны отдельно, в категории «Экспериментальные», с честными предупреждениями. Очистки RAM, чистки реестра, отключения Защитника Windows и UAC здесь специально нет.
 
-## AfterInstall — мастер после установки Windows
-
-`AfterInstall.exe` (сборка: `build_afterinstall.bat`, исходники в `afterinstall\`). Положите его рядом с `FullOptimizer*.exe`.
-
-1. **Драйверы.** Находит все устройства (SetupAPI) и определяет ноутбук или ПК по SMBIOS.
-   - Для каждого устройства ищет и ставит драйвер через официальный Windows Update.
-   - Ноутбук Dell, Lenovo или HP: дополнительно ставит утилиту производителя (Dell Command Update, Lenovo System Update, HP Image Assistant) и запускает её в тихом режиме — драйверы и BIOS именно для этой модели. MSI: ставит MSI Center. ASUS и Acer: открывает страницу поддержки.
-   - NVIDIA: NVIDIA App. AMD: официальная страница драйверов. Intel: Driver & Support Assistant.
-2. **Оптимизация и debloat.** «Начать» открывает FullOptimizer с экраном «новичок / профи» (`--onboard`), «Пропустить» — к шагу 3.
-3. **Приложения.** Обязательные (фиолетовые) ставятся всегда:
-   - **Visual C++ 2005–2022 (x86 и x64)** — из `%PUBLIC%\Desktop\После установки\VisualCRuntimes\install_all.bat`, а если его нет — все 12 пакетов `Microsoft.VCRedist.*` с серверов Microsoft через winget;
-   - **.NET 8** — Desktop Runtime x64 и x86 и .NET Runtime 8 через winget;
-   - `ПакОбязательныхПриложений.exe` из `%PUBLIC%\Desktop\После установки\`.
-
-   Если winget нет (Windows 10 LTSC, урезанные сборки), AfterInstall сначала ставит его сам (официальный модуль Microsoft.WinGet.Client, заодно ставится провайдер NuGet для PowerShell). Уже установленные пакеты пропускаются без ошибки.
-
-   Дополнительные — 142 программы в 9 группах (игры и лаунчеры, браузеры, общение, медиа, утилиты, сеть, для геймера, офис, компоненты для игр) — ставятся через winget. JCleaner, Prism Launcher Cracked, Serein и Zapret в winget нет: положите их установщики (exe, msi, bat или zip) в `После установки\Приложения\`. Имя файла начинается с названия программы (`Zapret.zip`, `SteamSetup.exe`); для Prism Launcher Cracked подходит `PrismLauncher-Windows-MSVC-Setup-11.1.1 Cracked.exe` — в имени должно быть «Crack». Локальный файл всегда важнее winget.
-
-Служебные режимы: `--devdump out.txt [--wu]` (список устройств и поиск в Windows Update без установки), `--shots <папка>`.
-
 ## Новое в FullOptimizer
 
 - **Оформление:** 8 тем (Неон, Океан, Изумруд, Закат, Красный геймер, Киберпанк, Лаванда, AMOLED) с превью, масштаб интерфейса 90–150 %, переключатели анимаций и свечения. Настройки хранятся в `HKCU\Software\PCOptimizer`.
