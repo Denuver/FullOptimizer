@@ -78,10 +78,15 @@ void  Progress(R r, float frac, D2D1_COLOR_F track = C(TRACK));
 void  Ring(float cx, float cy, float radius, float thick, float frac);
 float Badge(float x, float y, const std::wstring& s, D2D1_COLOR_F fg, D2D1_COLOR_F bg);  // возвращает ширину
 void  Spinner(float cx, float cy, float r);
+void  AreaGraph(R r, const std::vector<float>& v, float maxV, D2D1_COLOR_F col, int slots = 120);   // график нагрузки
+// то же готовой картинкой: пересчёт только при смене stamp (например, номера замера) или размера
+void  AreaGraphCached(uint64_t id, uint64_t stamp, R r, const std::vector<float>& v, float maxV, D2D1_COLOR_F col, int slots,
+                      const std::vector<float>* v2 = nullptr, D2D1_COLOR_F col2 = D2D1::ColorF(0, 0.f));
 
 void  PushClip(R r);
 void  PopClip();
 void  BeginScroll(uint64_t id, R view);
 void  EndScroll(float contentBottom);
 void  ResetScroll(uint64_t id);
+void  ScrollToContent(float contentY);   // внутри BeginScroll: прокрутить к этой точке
 }

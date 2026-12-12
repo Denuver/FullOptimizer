@@ -13,7 +13,7 @@
 
 // ============================================================ о программе
 #define APP_NAME    L"FullOptimizer"
-#define APP_VERSION L"2.8"
+#define APP_VERSION L"2.9"
 #define APP_AUTHOR  L"Denuver"
 #define APP_GITHUB  L"https://github.com/Denuver"
 
@@ -213,6 +213,24 @@ void InitSysInfo();
 void SampleSys();
 void BuildTips();
 std::wstring UptimeStr();
+
+// ============================================================ монитор (monitor.cpp)
+// gpu и disk = -1 — счётчик недоступен в этой Windows; down/up — байт в секунду
+struct MonSample { float cpu = 0, ram = 0, gpu = -1, disk = -1; double down = 0, up = 0; };
+// процессы одной программы вместе (chrome.exe ×25 → «Google Chrome»)
+struct ProcGroup { std::wstring exe, title, path; int count = 0; double cpu = 0; uint64_t ram = 0; bool protect = false, self = false; std::vector<DWORD> pids; };
+void MonitorKeepAlive(bool processes);          // страница с графиками открыта — собирать данные ещё 2.5 с
+std::vector<MonSample> MonitorHistory();        // до 120 последних секунд
+int  MonitorVersion();                          // растёт с каждым замером — чтобы не пересчитывать данные каждый кадр
+std::vector<ProcGroup> MonitorProcesses();
+bool IsProtectedProcess(const std::wstring& exe);   // системные — завершать нельзя
+int  KillProcessGroup(const ProcGroup& g, std::wstring& err);
+
+// ============================================================ здоровье дисков (diskhealth.cpp)
+// health: 0 — исправен, 1 — предупреждение, 2 — неисправен (оценка Windows); -1 — нет данных
+struct DiskHealth { std::wstring id, name; int media = 0, bus = 0, health = -1, temp = -1, tempMax = -1, wear = -1; uint64_t size = 0; int64_t hours = -1, readErr = -1, writeErr = -1; bool reliability = false; };
+std::vector<DiskHealth> ReadDiskHealth();       // WMI, 1–3 с — только из фонового потока
+std::wstring DiskKindName(const DiskHealth& d); // «NVMe SSD», «SATA SSD», «USB SSD», «HDD»…
 
 // ============================================================ доп. инструменты (tools.cpp)
 std::wstring DesktopPath();

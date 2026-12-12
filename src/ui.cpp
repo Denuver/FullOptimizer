@@ -103,8 +103,10 @@ void CreateResources() {
     rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     g_themeDirty = false;
 }
+static void ReleaseGraphCache();
 void ReleaseResources() {
     ReleaseFestive();
+    ReleaseGraphCache();
     if (g_brush) g_brush->Release(), g_brush = nullptr;
     if (g_accent) g_accent->Release(), g_accent = nullptr;
     if (g_layer) g_layer->Release(), g_layer = nullptr;
@@ -288,7 +290,7 @@ void DrawGarland(float x0, float x1, float y, float step) {
     if (!EnsureDots()) return;
     g_garlandT += step;
     int n = (std::max)(1, (int)((x1 - x0) / 74.f));
-    float span = (x1 - x0) / n, sag = 9.f;
+    float span = (x1 - x0) / n, sag = 6.f;   // 2.9: ниже не опускаем — под гирляндой строка поиска
     g_brush->SetColor(C(0x3A4258, 0.9f));
     for (int k = 0; k < n; k++) {   // провод — провисающие дуги между крючками
         float a = x0 + k * span;
@@ -304,7 +306,7 @@ void DrawGarland(float x0, float x1, float y, float step) {
     int i = 0;
     for (int k = 0; k < n; k++)
         for (float u : { 0.3f, 0.7f }) {
-            float bx = x0 + k * span + span * u, by = y + sag * 4 * u * (1 - u) + 4.f;
+            float bx = x0 + k * span + span * u, by = y + sag * 4 * u * (1 - u) + 3.f;
             float tw = 0.6f + 0.4f * std::sin(g_garlandT * 2.3f + i * 1.93f);   // мерцание, у каждой лампочки своё
             rt->FillRectangle(D2D1::RectF(bx - 1.5f, by - 5.5f, bx + 1.5f, by - 2.5f), g_brush);   // цоколь
             Dot(1 + i % 5, bx, by, 3.5f, 0.55f + 0.45f * tw);
@@ -329,7 +331,8 @@ static IDWriteTextFormat* Format(float size, int weight, int align, bool vcenter
     if (it != g_formats.end()) return it->second;
     const std::wstring& fam = f == F_ICON ? g_fontIcon : f == F_MONO ? g_fontMono : g_fontText;
     IDWriteTextFormat* fmt = nullptr;
-    dwrite->CreateTextFormat(fam.c_str(), nullptr, (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"ru-ru", &fmt);
+    if (FAILED(dwrite->CreateTextFormat(fam.c_str(), nullptr, (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"ru-ru", &fmt)) || !fmt)
+        return nullptr;   // не кэшируем — попробуем в следующем кадре
     fmt->SetTextAlignment(align == AL_CENTER ? DWRITE_TEXT_ALIGNMENT_CENTER : align == AL_RIGHT ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
     fmt->SetParagraphAlignment(vcenter ? DWRITE_PARAGRAPH_ALIGNMENT_CENTER : DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     fmt->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -345,19 +348,26 @@ static IDWriteTextFormat* Format(float size, int weight, int align, bool vcenter
 }
 void Text(const std::wstring& s, R r, float size, D2D1_COLOR_F c, int weight, int align, bool vcenter, bool wrap, Font f) {
     if (s.empty()) return;
+    IDWriteTextFormat* fmt = Format(size, weight, align, vcenter, wrap, f);
+    if (!fmt) return;
     g_brush->SetColor(c);
-    rt->DrawTextW(s.c_str(), (UINT32)s.size(), Format(size, weight, align, vcenter, wrap, f), r, g_brush,
+    rt->DrawTextW(s.c_str(), (UINT32)s.size(), fmt, r, g_brush,
                   D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
 }
+// Ширина ≤ 0 или NaN (например, окно свёрнуто и стало 160×28) — DirectWrite отказывает и не создаёт разметку.
+// Раньше это был вылет; теперь ширина ограничена снизу, а неудача даёт 0.
 float TextH(const std::wstring& s, float width, float size, int weight, Font f) {
+    if (!(width >= 1.f)) width = 1.f;
+    IDWriteTextFormat* fmt = Format(size, weight, AL_LEFT, false, true, f);
     IDWriteTextLayout* l = nullptr;
-    dwrite->CreateTextLayout(s.c_str(), (UINT32)s.size(), Format(size, weight, AL_LEFT, false, true, f), width, 10000, &l);
+    if (!fmt || FAILED(dwrite->CreateTextLayout(s.c_str(), (UINT32)s.size(), fmt, width, 10000, &l)) || !l) return 0.f;
     DWRITE_TEXT_METRICS m{}; l->GetMetrics(&m); l->Release();
     return m.height;
 }
 float TextW(const std::wstring& s, float size, int weight, Font f) {
+    IDWriteTextFormat* fmt = Format(size, weight, AL_LEFT, false, true, f);
     IDWriteTextLayout* l = nullptr;
-    dwrite->CreateTextLayout(s.c_str(), (UINT32)s.size(), Format(size, weight, AL_LEFT, false, true, f), 10000, 1000, &l);
+    if (!fmt || FAILED(dwrite->CreateTextLayout(s.c_str(), (UINT32)s.size(), fmt, 10000, 1000, &l)) || !l) return 0.f;
     DWRITE_TEXT_METRICS m{}; l->GetMetrics(&m); l->Release();
     return m.widthIncludingTrailingWhitespace;
 }
@@ -467,6 +477,85 @@ float Badge(float x, float y, const std::wstring& s, D2D1_COLOR_F fg, D2D1_COLOR
     Text(s, Rc(x, y, w, 20), 11, fg, 600, AL_CENTER, true);
     return w;
 }
+// график: линия и заливка с прозрачным низом; новые точки справа, slots — сколько точек на всю ширину
+void AreaGraph(R r, const std::vector<float>& v, float maxV, D2D1_COLOR_F col, int slots) {
+    g_brush->SetColor(C(0xFFFFFF, 0.04f));
+    for (int k = 1; k < 4; k++) { float gy = r.top + (r.bottom - r.top) * k / 4; rt->DrawLine({ r.left, gy }, { r.right, gy }, g_brush, 1.f); }
+    int n = (int)v.size();
+    if (n < 2 || maxV <= 0 || slots < 2) return;
+    int start = std::max(0, n - slots);
+    float dx = (r.right - r.left) / (slots - 1), h = r.bottom - r.top;
+    auto pt = [&](int i) {
+        float val = std::max(0.f, std::min(1.f, v[i] / maxV));
+        return D2D1::Point2F(r.right - (n - 1 - i) * dx, r.bottom - val * h);
+    };
+    ID2D1PathGeometry* area = nullptr; ID2D1PathGeometry* line = nullptr;
+    factory->CreatePathGeometry(&area); factory->CreatePathGeometry(&line);
+    if (!area || !line) { if (area) area->Release(); if (line) line->Release(); return; }
+    ID2D1GeometrySink* s = nullptr;
+    area->Open(&s);
+    s->BeginFigure({ pt(start).x, r.bottom }, D2D1_FIGURE_BEGIN_FILLED);
+    for (int i = start; i < n; i++) s->AddLine(pt(i));
+    s->AddLine({ r.right, r.bottom });
+    s->EndFigure(D2D1_FIGURE_END_CLOSED); s->Close(); s->Release();
+    line->Open(&s);
+    s->BeginFigure(pt(start), D2D1_FIGURE_BEGIN_HOLLOW);
+    for (int i = start + 1; i < n; i++) s->AddLine(pt(i));
+    s->EndFigure(D2D1_FIGURE_END_OPEN); s->Close(); s->Release();
+    D2D1_COLOR_F top = col; top.a *= 0.32f;
+    D2D1_COLOR_F bot = col; bot.a = 0;
+    auto key = std::make_pair(Pack(top), Pack(bot));
+    auto it = g_grads.find(key);
+    ID2D1LinearGradientBrush* br = it != g_grads.end() ? it->second : (g_grads[key] = MakeGrad(top, bot));
+    if (br) {
+        br->SetStartPoint({ r.left, r.top }); br->SetEndPoint({ r.left, r.bottom }); br->SetOpacity(1);
+        rt->FillGeometry(area, br);
+    }
+    g_brush->SetColor(col);
+    rt->DrawGeometry(line, g_brush, 2.f, g_roundCap);
+    area->Release(); line->Release();
+}
+
+// Тот же график, но готовой картинкой: перерисовывается, только когда меняется stamp (новые данные) или размер.
+// Без этого каждое движение мыши над «Монитором» заново обсчитывало 6 графиков (до 40% одного ядра).
+namespace { struct GraphBmp { ID2D1BitmapRenderTarget* bt = nullptr; uint64_t stamp = 0; UINT pw = 0, ph = 0; }; std::unordered_map<uint64_t, GraphBmp> g_graphBmp; }
+static void ReleaseGraphCache() { for (auto& kv : g_graphBmp) if (kv.second.bt) kv.second.bt->Release(); g_graphBmp.clear(); }
+void AreaGraphCached(uint64_t id, uint64_t stamp, R r, const std::vector<float>& v, float maxV, D2D1_COLOR_F col, int slots,
+                     const std::vector<float>* v2, D2D1_COLOR_F col2) {
+    float w = r.right - r.left, h = r.bottom - r.top;
+    if (w < 2 || h < 2) return;
+    float dx = 96, dy = 96; rt->GetDpi(&dx, &dy);
+    UINT pw = (UINT)std::ceil(w * dx / 96), ph = (UINT)std::ceil(h * dy / 96);
+    GraphBmp& g = g_graphBmp[id];
+    if (g.bt && (g.pw != pw || g.ph != ph)) { g.bt->Release(); g.bt = nullptr; }
+    if (!g.bt) {
+        D2D1_SIZE_F ds = D2D1::SizeF(w, h);
+        D2D1_SIZE_U dp = D2D1::SizeU(pw, ph);
+        if (FAILED(rt->CreateCompatibleRenderTarget(&ds, &dp, nullptr, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &g.bt)) || !g.bt) {
+            g.bt = nullptr;   // не вышло — рисуем напрямую
+            if (v2) AreaGraph(r, *v2, maxV, col2, slots);
+            AreaGraph(r, v, maxV, col, slots);
+            return;
+        }
+        g.pw = pw; g.ph = ph; g.stamp = ~stamp;
+    }
+    if (g.stamp != stamp) {
+        ID2D1RenderTarget* parent = rt;
+        rt = g.bt;
+        g.bt->BeginDraw();
+        g.bt->Clear(D2D1::ColorF(0, 0.f));
+        if (v2) AreaGraph(Rc(0, 0, w, h), *v2, maxV, col2, slots);
+        AreaGraph(Rc(0, 0, w, h), v, maxV, col, slots);
+        HRESULT hr = g.bt->EndDraw();
+        rt = parent;
+        if (FAILED(hr)) { g.bt->Release(); g.bt = nullptr; return; }
+        g.stamp = stamp;
+    }
+    ID2D1Bitmap* b = nullptr;
+    g.bt->GetBitmap(&b);
+    if (b) { rt->DrawBitmap(b, r, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR); b->Release(); }
+}
+
 void Spinner(float cx, float cy, float r) {
     static float ang = 0; ang += dt * 6.f; animating = true;
     const float PI = 3.14159265f;
@@ -499,6 +588,12 @@ static uint64_t g_curScroll = 0;
 static R g_curView;
 
 void ResetScroll(uint64_t id) { g_scrolls[id] = Scroll{}; }
+// внутри BeginScroll/EndScroll: прокрутить так, чтобы точка контента contentY оказалась у верха области
+void ScrollToContent(float contentY) {
+    Scroll& s = g_scrolls[g_curScroll];
+    s.target = std::max(0.f, contentY - g_curView.top - 16.f);   // ограничение сверху — в следующем BeginScroll
+    animating = true;
+}
 
 void BeginScroll(uint64_t id, R view) {
     Scroll& s = g_scrolls[id];
