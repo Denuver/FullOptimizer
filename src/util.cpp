@@ -29,7 +29,8 @@ std::wstring LastLog() { std::lock_guard<std::mutex> lk(g_logMx); return g_log.e
 // ============================================================ строки
 std::wstring Fmt(const wchar_t* f, ...) {
     wchar_t buf[2048];
-    va_list a; va_start(a, f); vswprintf_s(buf, f, a); va_end(a);
+    // длинная строка обрезается: vswprintf_s при переполнении завершал бы программу
+    va_list a; va_start(a, f); _vsnwprintf_s(buf, _TRUNCATE, f, a); va_end(a);
     return buf;
 }
 std::wstring FormatSize(uint64_t b) {
@@ -78,8 +79,20 @@ DWORD RunHidden(const std::wstring& cmd, std::wstring* out, DWORD timeoutMs) {
     }
     CloseHandle(wr);
     std::string raw; char buf[4096]; DWORD n;
-    while (ReadFile(rd, buf, sizeof buf, &n, nullptr) && n) raw.append(buf, n);
-    WaitForSingleObject(pi.hProcess, timeoutMs);
+    // Обычный ReadFile ждал бы закрытия вывода без ограничения времени: зависшая команда (или запущенная ею программа,
+    // унаследовавшая вывод) держала бы «Подождите…» вечно. Поэтому читаем только готовое и сами следим за временем.
+    const ULONGLONG t0 = GetTickCount64();
+    bool exited = false;
+    for (;;) {
+        if (timeoutMs != INFINITE && GetTickCount64() - t0 >= timeoutMs) break;   // процесс не убиваем: DISM нельзя обрывать
+        DWORD avail = 0;
+        if (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail) {
+            if (ReadFile(rd, buf, sizeof buf, &n, nullptr) && n) raw.append(buf, n);
+            continue;
+        }
+        if (exited) break;   // завершился, и весь вывод уже прочитан
+        exited = WaitForSingleObject(pi.hProcess, 30) == WAIT_OBJECT_0;
+    }
     DWORD code = 0; GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(rd);
     if (out) {
@@ -192,8 +205,15 @@ void BackupSave() {
         for (auto& x : r.f) out += L"\t" + x;
         out += L"\r\n";
     }
-    std::ofstream f(p, std::ios::binary | std::ios::trunc);
-    std::string u = ToUtf8(out); f.write(u.data(), u.size());
+    // сначала во временный файл: при сбое или нехватке места прежняя копия исходных настроек останется целой
+    std::wstring tmp = p + L".tmp";
+    std::string u = ToUtf8(out);
+    bool ok = false;
+    { std::ofstream f(tmp, std::ios::binary | std::ios::trunc); if (f) { f.write(u.data(), u.size()); f.close(); ok = !f.fail(); } }
+    if (!ok || !MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        Log(L"✗ Не удалось сохранить копию исходных настроек: " + p);
+    }
 }
 bool BackupHas(const std::wstring& kind, const std::wstring& tweak) {
     BackupLoad();

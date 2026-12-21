@@ -164,15 +164,17 @@ float AnimFrom(uint64_t id, float from, float target, float speed) {
 }
 
 void Glow(float cx, float cy, float r, uint32_t rgb, float alpha) {
-    if (!glowOn) return;
+    if (!glowOn || !rt) return;
     ID2D1RadialGradientBrush* br = nullptr;
     auto it = g_glows.find(rgb);
     if (it == g_glows.end()) {
         D2D1_GRADIENT_STOP st[2] = { { 0.f, C(rgb, 1.f) }, { 1.f, C(rgb, 0.f) } };
         ID2D1GradientStopCollection* col = nullptr;
         rt->CreateGradientStopCollection(st, 2, &col);
+        if (!col) return;   // видеодрайвер перезапускается — кадр без свечения
         rt->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties({ 0, 0 }, { 0, 0 }, 1, 1), col, &br);
         col->Release();
+        if (!br) return;
         g_glows[rgb] = br;
     } else br = it->second;
     br->SetCenter({ cx, cy }); br->SetRadiusX(r); br->SetRadiusY(r); br->SetOpacity(alpha);

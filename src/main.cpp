@@ -105,7 +105,10 @@ static void StartTask(const std::wstring& text, std::function<void()> fn) {
     SetBusyText(text);
     std::thread([fn] {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        fn();
+        // ошибка в фоновой операции не должна закрывать всю программу
+        try { fn(); }
+        catch (const std::exception& e) { Log(L"✗ Операция прервана: " + FromUtf8(e.what())); }
+        catch (...) { Log(L"✗ Операция прервана из-за неизвестной ошибки"); }
         CoUninitialize();
         if (g_hwnd) PostMessageW(g_hwnd, WM_APP_TASKDONE, 0, 0);
     }).detach();
@@ -124,7 +127,7 @@ static ULONGLONG g_focusAt = 0;
 static std::set<int> g_selRunning;         // что применяется прямо сейчас (для индикатора)
 static bool SelTarget(int i) { auto it = g_sel.find(i); return it != g_sel.end() ? it->second : Tweaks()[i].applied; }
 static void SelSet(int i, bool on) { if (Tweaks()[i].applied == on) g_sel.erase(i); else g_sel[i] = on; }
-static int SelInCat(int cat) { int n = 0; for (auto& s : g_sel) if (Tweaks()[s.first].cat == cat) n++; return n; }
+static int SelInCat(int cat) { int n = 0; for (auto& s : g_sel) if (InCat(Tweaks()[s.first], cat)) n++; return n; }
 static void ApplySelection() {
     if (g_sel.empty() || g_busy) return;
     std::vector<std::pair<int, bool>> l(g_sel.begin(), g_sel.end());
@@ -314,10 +317,10 @@ static std::wstring g_tipText;         // подсказка с название
 static float g_tipY = 0;
 static D2D1_COLOR_F Fade(D2D1_COLOR_F c, float a) { c.a *= a; return c; }
 static const float NAV_H = 34, NAV_ST = 36;
-static void NavItem(int page, const wchar_t* icon, const std::wstring& label, float y, const std::wstring& count = L"") {
+static void NavItem(int page, const wchar_t* icon, const std::wstring& label, float y, const std::wstring& count = L"", bool selAlso = false) {
     R r = Rc(10, y, SIDEW - 20, NAV_H);
     uint64_t id = Id(L"nav", page);
-    bool sel = g_page == page;
+    bool sel = g_page == page || selAlso;   // selAlso — открыта подстраница этого пункта
     if (sel) g_navSelY = y;
     if (Clickable(id, r)) { if (g_page != page) g_search.clear(); g_page = page; }
     float h = std::min(HoverAnim(id, r), 1.f);
@@ -427,13 +430,15 @@ static void DrawSidebar() {
     NavItem(P_MONITOR, L"\xE9D2", L"Монитор", y); y += st;
     NavItem(P_SCAN, L"\xE721", L"Сканирование", y, g_scanning ? L"…" : L""); y += st;
     NavItem(P_PROBLEMS, L"\xE7BA", L"Возможные проблемы", y, !g_problemsChecked ? L"…" : g_problems.empty() ? L"" : std::to_wstring(g_problems.size())); y += st;
-    if (g_page == P_FORTNITE) g_navSelY = y;   // Fortnite — подстраница «Игрового буста»
-    NavItem(P_GAMES, L"\xE7FC", L"Игровой буст", y, std::to_wstring(g_games.size())); y += st + 4;
+    // Fortnite — подстраница «Игрового буста»
+    NavItem(P_GAMES, L"\xE7FC", L"Игровой буст", y, std::to_wstring(g_games.size()), g_page == P_FORTNITE); y += st + 4;
     SectionLabel(L"ТВИКИ", y); y += 24;
-    for (int c = 0; c < CAT_COUNT; c++) {
+    // «Супер-картошка» — первой в списке, дальше разделы как раньше
+    static const int ORDER[] = { CAT_POTATO, CAT_PERF, CAT_GAMES, CAT_GPU, CAT_NET, CAT_INPUT, CAT_MEM, CAT_UI, CAT_PRIVACY, CAT_SERVICES, CAT_APPS, CAT_EXPERT };
+    for (int c : ORDER) {
         if (g_mode == 1 && c == CAT_EXPERT) continue;   // новичку экспериментальные не показываем
         int tot = 0, ap = 0;
-        for (auto& t : Tweaks()) if (t.cat == c && t.available) { tot++; if (t.applied) ap++; }
+        for (auto& t : Tweaks()) if (InCat(t, c) && t.available) { tot++; if (t.applied) ap++; }
         std::wstring cnt = SelInCat(c) ? L"●" : Fmt(L"%d/%d", ap, tot);   // ● — в разделе есть выбранные, но не применённые твики
         if (c == CAT_NET) NavItem(P_NET, CategoryIcon(c), L"Интернет", y, cnt);
         else NavItem(P_CAT0 + c, CategoryIcon(c), CategoryName(c), y, cnt);
@@ -818,6 +823,7 @@ static float DrawTweakRow(int i, float y, float cw) {
     if (t.risk == RISK_HIGH) badges.push_back({ L"осторожно", { 0xFF8DA0, 0x3E1C26 } });
     if (t.reboot) badges.push_back({ L"перезагрузка", { 0x8FD9FF, 0x16303E } });
     if (t.desktopOnly && Sys().laptop) badges.push_back({ L"для ПК", { 0x8A90A2, 0x262B38 } });
+    if (g_page == P_CAT0 + CAT_POTATO && t.cat != CAT_POTATO) badges.push_back({ std::wstring(L"из «") + CategoryName(t.cat) + L"»", { 0x8A90A2, 0x262B38 } });   // собран из другого раздела
     float bw = 0; for (auto& b : badges) bw += TextW(b.first, 11, 600) + 14 + 6;
     float titleW = std::min(TextW(t.title, 14.5f, 600) + 4, cw - 40 - 90 - bw);
     Text(t.title, Rc(X0 + 20, y + 16, titleW, 24), 14.5f, C(TEXT, op), 600, AL_LEFT, true);
@@ -833,11 +839,36 @@ static float DrawTweakRow(int i, float y, float cw) {
 }
 
 // ============================================================ категория твиков
+// ---- «Супер-картошка»: насколько слабый этот ПК
+struct PotatoInfo { bool weak = false; std::wstring why; };
+static PotatoInfo PotatoAssess() {
+    auto& s = Sys();
+    PotatoInfo r;
+    double gb = s.ramTotal / 1073741824.0;
+    std::vector<std::wstring> w;
+    if (s.ramTotal && gb <= 8.5) w.push_back(Fmt(L"%.0f ГБ ОЗУ", gb));
+    if (s.threads && s.threads <= 4) w.push_back(Fmt(s.threads == 1 ? L"%d поток процессора" : L"%d потока процессора", s.threads));
+    if (s.sysDiskHdd == 1) w.push_back(L"Windows на жёстком диске (HDD)");
+    r.weak = !w.empty();
+    for (size_t i = 0; i < w.size(); i++) r.why += (i ? L", " : L"") + w[i];
+    return r;
+}
+static std::vector<int> CategoryTweaks(int cat) {
+    std::vector<int> idx;
+    auto& T = Tweaks();
+    if (cat == CAT_POTATO) {   // порядок — по группам раздела
+        for (auto& g : PotatoGroups()) for (auto& id : g.second) for (int i = 0; i < (int)T.size(); i++) if (T[i].id == id) idx.push_back(i);
+        for (int i = 0; i < (int)T.size(); i++) if (T[i].cat == CAT_POTATO && std::find(idx.begin(), idx.end(), i) == idx.end()) idx.push_back(i);
+    } else for (int i = 0; i < (int)T.size(); i++) if (T[i].cat == cat) idx.push_back(i);
+    return idx;
+}
+
 static void PageCategory(int cat) {
+    bool potato = cat == CAT_POTATO;
     float y = PageHeader(CategoryName(cat), CategoryDesc(cat));
     int tot = 0, ap = 0;
-    std::vector<int> idx;
-    for (int i = 0; i < (int)Tweaks().size(); i++) { auto& t = Tweaks()[i]; if (t.cat != cat) continue; idx.push_back(i); if (t.available) { tot++; if (t.applied) ap++; } }
+    std::vector<int> idx = CategoryTweaks(cat);
+    for (int i : idx) { auto& t = Tweaks()[i]; if (t.available) { tot++; if (t.applied) ap++; } }
 
     // правая часть заголовка
     float bx = X1;
@@ -849,10 +880,12 @@ static void PageCategory(int cat) {
         else Confirm(L"Откатить категорию «" + std::wstring(CategoryName(cat)) + L"»?", Fmt(L"Твиков с изменениями: %d. Они вернутся к значениям, которые были до программы.", (int)l.size()),
                      L"Откатить", [l] { for (int i : l) g_sel.erase(i); StartTask(L"Откат…", [l] { ApplyList(l, false); }); });
     }
-    float w2 = ButtonW(L"Выбрать рекомендуемые", L"\xE73E");
+    const wchar_t* pickLabel = potato ? L"Выбрать для картошки" : L"Выбрать рекомендуемые";
+    float w2 = ButtonW(pickLabel, L"\xE73E");
     bx -= w2 + 8;
-    if (Button(Id(L"catrec", cat), Rc(bx, Y0 + 8, w2, 38), L"Выбрать рекомендуемые", BTN_PRIMARY, !g_busy, L"\xE73E")) {
-        std::vector<int> l; for (int i : idx) { auto& t = Tweaks()[i]; if (IsRecommended(t) && t.available) l.push_back(i); }
+    if (Button(Id(L"catrec", cat), Rc(bx, Y0 + 8, w2, 38), pickLabel, BTN_PRIMARY, !g_busy, L"\xE73E")) {
+        std::vector<int> l;
+        for (int i : idx) { auto& t = Tweaks()[i]; if (potato ? PotatoAutoPick(t) : IsRecommended(t) && t.available) l.push_back(i); }
         SelectedToast(SelectMany(l));
     }
     int pend = SelInCat(cat);
@@ -861,22 +894,70 @@ static void PageCategory(int cat) {
     BeginScroll(Id(L"scroll", P_CAT0 + cat), Rc(X0 - 4, y, CW + 12, Y1 - y));
     float cw = CW;
     {
-        const wchar_t* note = cat == CAT_EXPERT
-            ? L"Эти твики — то, что продают в платных «твик-паках». Польза многих спорна, а часть снижает безопасность системы. Включайте по одному, перезагружайтесь и сравнивайте FPS замером. Не входят в «Полную оптимизацию»."
-            : cat == CAT_APPS ? L"Включённый переключатель = приложение удалено. Удаление выполняется для текущего пользователя; вернуть приложение можно из Microsoft Store (выключение переключателя откроет его). Не входит в «Полную оптимизацию»."
-            : L"Отметьте нужные твики переключателями — они применятся только после кнопки «Применить» слева внизу. Выбор сохраняется при переходе между разделами.";
+        std::wstring note;
         bool warn = cat == CAT_EXPERT;
+        if (potato) {
+            auto pi = PotatoAssess();
+            auto& s = Sys();
+            warn = pi.weak;
+            note = pi.weak
+                ? L"Похоже на слабый ПК: " + pi.why + L". Этот раздел — для вас. Нажмите «Выбрать для картошки» (только безопасные твики), затем «Применить» слева внизу и перезагрузите компьютер. Твики с пометкой «осторожно» включайте по одному."
+                : Fmt(L"Ваш ПК не слабый: %.0f ГБ ОЗУ, %d потоков процессора%s. Здесь собраны твики, которые сильнее всего ускоряют слабые ПК; на мощном они дадут мало, а часть упростит вид Windows.",
+                      s.ramTotal / 1073741824.0, s.threads, s.sysDiskHdd == 0 ? L", Windows на SSD" : L"");
+            if (s.laptop) note += L" На ноутбуке схема «Максимальная производительность» сама не выбирается — с ней он сильнее греется и быстрее садится.";
+        } else if (cat == CAT_EXPERT)
+            note = L"Эти твики — то, что продают в платных «твик-паках». Польза многих спорна, а часть снижает безопасность системы. Включайте по одному, перезагружайтесь и сравнивайте FPS замером. Не входят в «Полную оптимизацию».";
+        else if (cat == CAT_APPS)
+            note = L"Включённый переключатель = приложение удалено. Удаление выполняется для текущего пользователя; вернуть приложение можно из Microsoft Store (выключение переключателя откроет его). Не входит в «Полную оптимизацию».";
+        else note = L"Отметьте нужные твики переключателями — они применятся только после кнопки «Применить» слева внизу. Выбор сохраняется при переходе между разделами.";
         float nh = TextH(note, cw - 76, 12.5f) + 28;
         R nr = Rc(X0, y, cw, nh);
         Fill(nr, C(warn ? 0x2A2314 : 0x15253A), 14);
         Stroke(nr, C(warn ? 0x4A3B1C : 0x1F3A5A), 14);
-        Text(warn ? L"\xE7BA" : L"\xE946", Rc(X0 + 20, y + 14, 20, 20), 15, C(warn ? YELLOW : BLUE), 400, AL_LEFT, true, false, F_ICON);
+        Text(potato ? L"\xE945" : warn ? L"\xE7BA" : L"\xE946", Rc(X0 + 20, y + 14, 20, 20), 15, C(warn ? YELLOW : BLUE), 400, AL_LEFT, true, false, F_ICON);
         Text(note, Rc(X0 + 52, y + 14, cw - 76, nh), 12.5f, C(0xE0D6C0), 400, AL_LEFT, false, true);
         y += nh + 12;
     }
-    for (int i : idx) y += DrawTweakRow(i, y, cw);
+    if (potato) {
+        for (auto& g : PotatoGroups()) {
+            std::vector<int> gi;
+            for (auto& id : g.second) for (int i : idx) if (Tweaks()[i].id == id) gi.push_back(i);
+            if (gi.empty()) continue;
+            Text(g.first, Rc(X0 + 4, y + 6, cw, 22), 11, C(DIM), 700, AL_LEFT, true);
+            y += 32;
+            for (int i : gi) y += DrawTweakRow(i, y, cw);
+            y += 6;
+        }
+        // что ещё сильно помогает слабому ПК — это не твики, а разделы программы
+        Text(L"ЕЩЁ ДЛЯ СЛАБОГО ПК", Rc(X0 + 4, y + 6, cw, 22), 11, C(DIM), 700, AL_LEFT, true);
+        y += 32;
+        struct Go { const wchar_t* icon; std::wstring title, sub; int page; const wchar_t* search; };
+        int st = 0; for (auto& it : g_startup) if (it.enabled) st++;
+        std::vector<Go> go = {
+            { L"\xE7E8", L"Автозагрузка", Fmt(L"Включено программ: %d — уберите лишние", st), P_STARTUP, nullptr },
+            { L"\xE74D", L"Очистка", L"Мусор и кэш освобождают место на диске", P_CLEAN, nullptr },
+            { L"\xE71D", L"Удалить приложения", L"Встроенные приложения Windows, которые не нужны", P_CAT0 + CAT_APPS, nullptr },
+            { L"\xE9F5", L"Авто-очистка ОЗУ", L"Сама чистит память, когда её мало", P_TOOLS, L"Авто-очистка ОЗУ" },
+        };
+        float gw = (cw - 3 * 12) / 4, gh = 92;
+        for (int k = 0; k < (int)go.size(); k++) {
+            R r = Rc(X0 + k * (gw + 12), y, gw, gh);
+            uint64_t id = Id(L"potgo", k);
+            bool c = Clickable(id, r);
+            float hv = std::min(HoverAnim(id, r), 1.f);
+            Card(r, hv);
+            Fill(Rc(r.left + 16, r.top + 16, 32, 32), C(BLUE, 0.14f), 10);
+            Text(go[k].icon, Rc(r.left + 16, r.top + 16, 32, 32), 14, C(BLUE), 400, AL_CENTER, true, false, F_ICON);
+            Text(go[k].title, Rc(r.left + 58, r.top + 16, gw - 70, 32), 13.5f, C(TEXT), 600, AL_LEFT, true);
+            Text(go[k].sub, Rc(r.left + 16, r.top + 54, gw - 32, 32), 11.5f, C(MUTED), 400, AL_LEFT, false, true);
+            if (c) { g_page = go[k].page; g_search = go[k].search ? go[k].search : L""; }
+        }
+        y += gh + 12;
+    } else for (int i : idx) y += DrawTweakRow(i, y, cw);
     EndScroll(y);
 }
+
+
 
 // ============================================================ очистка
 static bool IsPersonalCleaner(const Cleaner& c) { return c.special == 1 || c.title.find(L"недавних") != std::wstring::npos; }   // корзина и история — не мусор
@@ -2189,7 +2270,7 @@ static void PageScan() {
     float w3 = (CW - 32) / 3, ch = 78;
     for (int c = 0; c < CAT_COUNT; c++) {
         int tot = 0, ap = 0;
-        for (auto& t : Tweaks()) if (t.cat == c && t.available) { tot++; if (t.applied) ap++; }
+        for (auto& t : Tweaks()) if (InCat(t, c) && t.available) { tot++; if (t.applied) ap++; }
         float x = X0 + (c % 3) * (w3 + 16), yy = y + (c / 3) * (ch + 12);
         R r = Rc(x, yy, w3, ch);
         uint64_t id = Id(L"scat", c);
@@ -2201,7 +2282,7 @@ static void PageScan() {
         bool full = tot && ap == tot;
         Text(Fmt(L"%d / %d", ap, tot), Rc(x + w3 - 98, yy + 14, 80, 24), 13, full ? C(GREEN) : C(MUTED), 700, AL_RIGHT, true);
         Progress(Rc(x + 18, yy + 50, w3 - 36, 6), tot ? (float)ap / tot : 0.f);
-        if (click) g_page = P_CAT0 + c;
+        if (click) g_page = c == CAT_NET ? P_NET : P_CAT0 + c;   // у «Сети» своя страница «Интернет»
     }
     y += ((CAT_COUNT + 2) / 3) * (ch + 12) + 6;
 
@@ -2284,6 +2365,176 @@ static const wchar_t* GameCfgText(int cfg) {
     }
     return L"";
 }
+// ============================================================ параметры запуска игр Steam
+static std::map<std::wstring, std::wstring> g_steamOpts;   // appid → параметры запуска
+static std::mutex g_steamMx;
+static std::atomic<int> g_steamOptsState{ 0 };            // 0 — не читали, 1 — читаем, 2 — готово
+static void LoadSteamOpts() {
+    if (g_steamOptsState == 1) return;
+    g_steamOptsState = 1;
+    std::thread([] {
+        auto m = SteamLaunchAll();
+        { std::lock_guard<std::mutex> lk(g_steamMx); g_steamOpts = m; }
+        g_steamOptsState = 2;
+        if (g_hwnd) PostMessageW(g_hwnd, WM_APP_REDRAW, 0, 0);
+    }).detach();
+}
+static std::wstring SteamOptsOf(const std::wstring& appid) {
+    std::lock_guard<std::mutex> lk(g_steamMx);
+    auto it = g_steamOpts.find(appid);
+    return it == g_steamOpts.end() ? L"" : it->second;
+}
+
+// заготовки: для известных игр — проверенные наборы; для любой игры — общие
+struct LaunchPreset { const wchar_t* appid; const wchar_t* name; const wchar_t* opts; };
+static const LaunchPreset LAUNCH_PRESETS[] = {
+    { L"730", L"CS2: максимум FPS", L"-high -nojoy +fps_max 0" },
+    { L"730", L"CS2: для стрима (OBS)", L"-high -nojoy +fps_max 0 -allow_third_party_software" },
+    { L"730", L"CS2: Vulkan", L"-vulkan -high -nojoy +fps_max 0" },
+    { L"570", L"Dota 2: быстрый старт", L"-novid -nojoy -high -map dota" },
+    { L"570", L"Dota 2: Vulkan", L"-vulkan -novid -nojoy -high" },
+    { L"440", L"TF2: максимум FPS", L"-novid -nojoy -high +fps_max 0" },
+    { L"1172470", L"Apex: без заставок", L"-novid -dev +fps_max 0" },
+    { L"4000", L"Garry's Mod: быстрее", L"-novid -nojoy -high" },
+    { L"550", L"Left 4 Dead 2: быстрее", L"-novid -nojoy -high" },
+    { L"", L"Без заставки и геймпада", L"-novid -nojoy" },
+    { L"", L"Высокий приоритет", L"-high" },
+    { L"", L"Окно без рамки", L"-windowed -noborder" },
+};
+// отдельные параметры: включаются и выключаются кнопками; в одной группе — только один (DirectX/Vulkan, экран)
+struct LaunchTok { const wchar_t* tok; const wchar_t* label; int group; };
+static const LaunchTok LAUNCH_TOKS[] = {
+    { L"-high", L"Высокий приоритет", 0 }, { L"-novid", L"Без заставки", 0 }, { L"-nojoy", L"Без геймпада", 0 },
+    { L"+fps_max 0", L"Без лимита FPS", 0 }, { L"-fullscreen", L"Полный экран", 1 }, { L"-windowed -noborder", L"Окно без рамки", 1 },
+    { L"-dx11", L"DirectX 11", 2 }, { L"-dx12", L"DirectX 12", 2 }, { L"-vulkan", L"Vulkan", 2 }, { L"-console", L"Консоль", 0 },
+};
+static std::wstring NormSpaces(const std::wstring& s) {
+    std::wstring r; bool sp = false;
+    for (wchar_t c : s) { if (c == L' ' || c == L'\t') sp = !r.empty(); else { if (sp) r += L' '; sp = false; r += c; } }
+    return r;
+}
+static bool HasTok(const std::wstring& text, const std::wstring& tok) { return (L" " + NormSpaces(text) + L" ").find(L" " + tok + L" ") != std::wstring::npos; }
+static std::wstring RemoveTok(const std::wstring& text, const std::wstring& tok) {
+    std::wstring t = L" " + NormSpaces(text) + L" ", k = L" " + tok + L" ";
+    for (size_t p; (p = t.find(k)) != std::wstring::npos;) t.replace(p, k.size(), L" ");
+    return NormSpaces(t);
+}
+
+struct LaunchDlg { bool open = false; std::wstring appid, game, text; int shown = 0; };
+static LaunchDlg g_lo;
+static void OpenLaunchDlg(const GameInfo& g) {
+    g_lo.open = true; g_lo.appid = g.key.substr(6); g_lo.game = g.name; g_lo.text = SteamOptsOf(g_lo.appid); g_lo.shown++;
+}
+static void SaveLaunchOptions() {
+    std::wstring appid = g_lo.appid, game = g_lo.game, opts = NormSpaces(g_lo.text);
+    g_lo.open = false;
+    auto run = [appid, game, opts] {
+        StartTask(L"Параметры запуска: " + game, [appid, game, opts] {
+            bool was = SteamRunning();
+            if (was) {
+                SetBusyText(L"Закрываю Steam…");
+                if (!SteamShutdown(30000)) { Log(L"✗ Steam не закрылся — параметры запуска не сохранены"); return; }
+                Sleep(1500);   // Steam дописывает свои файлы уже после выхода окна
+            }
+            std::wstring err;
+            if (SteamLaunchSet(appid, opts, err)) Log(opts.empty() ? L"✔ Параметры запуска убраны: " + game : L"✔ Параметры запуска " + game + L": " + opts);
+            else Log(L"✗ " + game + L": " + err);
+            { auto m = SteamLaunchAll(); std::lock_guard<std::mutex> lk(g_steamMx); g_steamOpts = m; }
+            if (was) { SetBusyText(L"Запускаю Steam…"); SteamStartAsUser(); }
+        });
+    };
+    if (SteamRunning())
+        Confirm(L"Закрыть Steam?", L"Steam хранит параметры запуска у себя и перезаписывает их при выходе. FullOptimizer закроет Steam, сохранит параметры и запустит Steam снова. Запущенные игры Steam тоже закроются.",
+                L"Закрыть Steam и сохранить", run);
+    else run();
+}
+static void DrawLaunchDlg() {
+    if (!g_lo.open) return;
+    float a = AnimFrom(Id(L"loin", g_lo.shown), 0.f, 1.f, 18.f);
+    Fill(Rc(0, 0, W, H), C(0x05060A, 0.55f * a));
+    std::vector<const LaunchPreset*> pres;
+    for (auto& p : LAUNCH_PRESETS) if (!*p.appid || g_lo.appid == p.appid) pres.push_back(&p);
+    float pw = std::min(720.f, W - 80), px = (W - pw) / 2, iw = pw - 48;
+    int prow = (int)((pres.size() + 2) / 3), trow = (int)((sizeof LAUNCH_TOKS / sizeof *LAUNCH_TOKS + 4) / 5);
+    float ph = 24 + 30 + 20 + 16 + 46 + 20 + 26 + prow * 42 + 14 + 26 + trow * 42 + 10 + 40 + 16 + 44 + 24;
+    float py = std::max(30.f, (H - ph) / 2) + (1 - a) * 14;
+    R pr = Rc(px, py, pw, ph);
+    if (in.pressed && !Hit(pr)) { g_lo.open = false; return; }   // щелчок мимо — закрыть
+    Fill(pr, C(CARD), 16); Stroke(pr, Mix(C(BORDER), C(ACC1), 0.5f), 16, 1.5f);
+    float x = px + 24, y = py + 24;
+    Text(L"Параметры запуска", Rc(x, y, iw, 30), 19, C(TEXT), 700, AL_LEFT, true);
+    y += 30;
+    Text(g_lo.game + L"  ·  Steam", Rc(x, y, iw, 20), 12.5f, C(MUTED), 500, AL_LEFT, true);
+    y += 20 + 16;
+    {   // поле ввода: печатать можно сразу; Ctrl+Backspace — очистить
+        R f = Rc(x, y, iw, 46);
+        Fill(f, C(BG), 10); Stroke(f, Mix(C(BORDER), C(ACC1), 0.6f), 10, 1.5f);
+        bool empty = g_lo.text.empty();
+        std::wstring shown = empty ? L"например: -high -novid +fps_max 0" : g_lo.text;
+        float tw = empty ? 0.f : TextW(g_lo.text, 14, 500, F_MONO);   // тем же шрифтом, что и сам текст, иначе курсор уезжает
+        float maxW = iw - 32, sx = tw > maxW ? maxW - tw : 0.f;   // длинная строка — показываем хвост
+        PushClip(Rc(f.left + 14, f.top, iw - 28, 46));
+        Text(shown, Rc(f.left + 14 + sx, f.top, std::max(iw, tw + 40), 46), 14, C(empty ? DIM : TEXT), 500, AL_LEFT, true, false, F_MONO);
+        if ((GetTickCount64() / 530) % 2 == 0) Fill(Rc(f.left + 15 + sx + tw, f.top + 13, 1.6f, 20), C(TEXT, 0.9f));
+        PopClip();
+        animating = true;
+        y += 46 + 20;
+    }
+    Text(L"ЗАГОТОВКИ — ЗАМЕНЯТ СТРОКУ", Rc(x, y, iw, 18), 10.5f, C(DIM), 700, AL_LEFT, true);
+    y += 26;
+    {
+        float cw = (iw - 2 * 8) / 3;
+        for (size_t k = 0; k < pres.size(); k++) {
+            R r = Rc(x + (k % 3) * (cw + 8), y + (k / 3) * 42, cw, 34);
+            uint64_t id = Id(L"lopre", (int)k);
+            bool c = Clickable(id, r);
+            float hv = std::min(HoverAnim(id, r), 1.f);
+            bool cur = NormSpaces(g_lo.text) == pres[k]->opts;
+            Fill(r, cur ? Mix(C(CARD2), C(ACC1), 0.35f) : Mix(C(CARD2), Mix(C(CARD2), C(0xFFFFFF), 0.06f), hv), 9);
+            Stroke(r, cur ? C(ACC1) : C(BORDER), 9);
+            Text(pres[k]->name, r, 12, C(TEXT), 600, AL_CENTER, true);
+            if (c) g_lo.text = pres[k]->opts;
+        }
+        y += prow * 42 + 14;
+    }
+    Text(L"ОТДЕЛЬНЫЕ ПАРАМЕТРЫ — ВКЛЮЧИТЬ ИЛИ УБРАТЬ", Rc(x, y, iw, 18), 10.5f, C(DIM), 700, AL_LEFT, true);
+    y += 26;
+    {
+        const int N = (int)(sizeof LAUNCH_TOKS / sizeof *LAUNCH_TOKS);
+        float cw = (iw - 4 * 8) / 5;
+        for (int k = 0; k < N; k++) {
+            const LaunchTok& t = LAUNCH_TOKS[k];
+            R r = Rc(x + (k % 5) * (cw + 8), y + (k / 5) * 42, cw, 34);
+            uint64_t id = Id(L"lotok", k);
+            bool c = Clickable(id, r);
+            float hv = std::min(HoverAnim(id, r), 1.f);
+            bool on = HasTok(g_lo.text, t.tok);
+            float s = Anim(id ^ 0x91ull, on ? 1.f : 0.f, 16.f);
+            Fill(r, Mix(C(CARD2), Mix(C(CARD2), C(0xFFFFFF), 0.06f), hv), 9);
+            if (s > 0.01f) FillAccent(r, 9, s);
+            Text(t.label, Rc(r.left, r.top + 3, cw, 16), 11.5f, Mix(C(TEXT), C(0xFFFFFF), s), 600, AL_CENTER, true);
+            Text(t.tok, Rc(r.left, r.top + 18, cw, 14), 9.5f, Mix(C(DIM), C(0xFFFFFF, 0.8f), s), 500, AL_CENTER, true, false, F_MONO);
+            if (c) {
+                std::wstring txt = g_lo.text;
+                if (on) txt = RemoveTok(txt, t.tok);
+                else {
+                    if (t.group) for (auto& o : LAUNCH_TOKS) if (o.group == t.group) txt = RemoveTok(txt, o.tok);   // DirectX/Vulkan, экран — что-то одно
+                    txt = NormSpaces(txt + L" " + t.tok);
+                }
+                g_lo.text = txt;
+            }
+        }
+        y += trow * 42 + 10;
+    }
+    Text(L"Многие параметры понимают только игры Valve и других студий на движке Source (CS2, Dota 2, TF2, Apex). Незнакомый параметр игра просто пропустит.",
+         Rc(x, y, iw, 40), 11.5f, C(MUTED), 400, AL_LEFT, false, true);
+    y += 40 + 16;
+    float bw = 200;
+    if (Button(Id(L"losave"), Rc(px + pw - 24 - bw, y, bw, 44), L"Сохранить", BTN_PRIMARY, !g_busy, L"\xE74E", 14)) SaveLaunchOptions();
+    if (Button(Id(L"locancel"), Rc(px + pw - 24 - bw - 10 - 130, y, 130, 44), L"Отмена", BTN_SECONDARY, true, nullptr, 13)) g_lo.open = false;
+    if (Button(Id(L"loclear"), Rc(x, y, 150, 44), L"Очистить", BTN_GHOST, true, L"\xE894", 13)) g_lo.text.clear();
+}
+
 static void PageGames() {
     float y = PageHeader(L"Игровой буст", L"Найденные игры: высокий приоритет, мощная видеокарта и графика «Максимум FPS»");
     int boosted = 0, boostable = 0;
@@ -2331,7 +2582,7 @@ static void PageGames() {
         return;
     }
     int cols = std::max(1, std::min(3, (int)((CW + 16) / 380)));
-    float cw = (CW - (cols - 1) * 16) / cols, ch = 172;
+    float cw = (CW - (cols - 1) * 16) / cols, ch = 212;   // третья строка — параметры запуска Steam
     for (int i = 0; i < (int)g_games.size(); i++) {
         const GameInfo& g = g_games[i];
         float x = X0 + (i % cols) * (cw + 16), yy = y + (i / cols) * (ch + 16);
@@ -2408,6 +2659,16 @@ static void PageGames() {
                         });
             }
         } else Text(L"Графику настройте в самой игре — готового профиля для неё нет", Rc(x + 20, ry, cw - 40, 28), 12, C(DIM), 400, AL_LEFT, true);
+        // строка 3: параметры запуска (только игры Steam)
+        float ly = yy + 170;
+        LineH(x + 20, x + cw - 20, ly - 6, C(BORDER, 0.6f));
+        if (g.key.compare(0, 6, L"steam.") == 0) {
+            if (g_steamOptsState == 0) LoadSteamOpts();
+            std::wstring o = SteamOptsOf(g.key.substr(6));
+            Text(L"Запуск", Rc(x + 20, ly, 70, 30), 14, C(TEXT), 600, AL_LEFT, true);
+            Text(o.empty() ? std::wstring(L"без параметров") : o, Rc(x + 84, ly, cw - 84 - 20 - 130, 30), 11.5f, C(o.empty() ? DIM : BLUE), 500, AL_LEFT, true, false, o.empty() ? F_TEXT : F_MONO);
+            if (Button(Id(L"glaunch", i), Rc(x + cw - 20 - 120, ly, 120, 30), L"Изменить", BTN_SECONDARY, !g_busy, L"\xE70F", 12.5f)) OpenLaunchDlg(g);
+        } else Text(L"Параметры запуска — только у игр Steam", Rc(x + 20, ly, cw - 40, 30), 12, C(DIM), 400, AL_LEFT, true);
     }
     y += ((int)(g_games.size() + cols - 1) / cols) * (ch + 16);
     EndScroll(y);
@@ -3497,7 +3758,7 @@ static void DrawApp() {
     g_sideT = Anim(Id(L"sidecol"), g_sideCollapsed ? 1.f : 0.f, 12.f);
     SIDEW = SIDE_FULL + (SIDE_MINI - SIDE_FULL) * g_sideT;
     SetLogicalSize(W, H);
-    blockInput = g_modal.open || g_palOpen;
+    blockInput = g_modal.open || g_palOpen || g_lo.open;
     if (g_ob != OB_NONE) { g_palOpen = false; DrawOnboarding(); blockInput = false; if (!g_festCompose) DrawFestive(false); DrawModal(); EndFrame(); return; }
     DrawSidebar();
     DrawTopBar();
@@ -3533,6 +3794,7 @@ static void DrawApp() {
         if (tf > 0.01f) Fill(Rc(0, 0, W, H), C(g_prevBG, tf * 0.85f));
     }
     DrawToasts();
+    if (!g_modal.open) DrawLaunchDlg();   // параметры запуска Steam
     if (!g_modal.open) DrawPalette();   // быстрый поиск Ctrl+K — поверх всего, кроме диалогов
     DrawModal();
     EndFrame();
@@ -3591,7 +3853,7 @@ static void Render() {
     }
     g_statSnow++;
     ID2D1Bitmap* bmp = nullptr;
-    g_frameCache->GetBitmap(&bmp);
+    if (FAILED(g_frameCache->GetBitmap(&bmp)) || !bmp) { lost(); return; }   // видеодрайвер перезапустился — создадим всё заново
     g_hrt->BeginDraw();
     D2D1_SIZE_F sz = g_hrt->GetSize();
     g_hrt->DrawBitmap(bmp, D2D1::RectF(0, 0, sz.width, sz.height), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
@@ -3629,7 +3891,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         POINT p{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) }; ScreenToClient(h, &p);
         if (LRESULT edge = ResizeHitTest(h, p)) return edge;
         float x = p.x / g_scale, y = p.y / g_scale;
-        if (g_modal.open || g_palOpen) return HTCLIENT;
+        if (g_modal.open || g_palOpen || g_lo.open) return HTCLIENT;
         if (g_ob != OB_NONE) return (y < 60 && x < W - 140) ? HTCAPTION : HTCLIENT;
         // верхняя полоса тянет окно, кроме строки поиска; у меню — кроме ссылки на автора
         if (y < TOPH && x > SIDEW && x < W - 380 && !(x >= X0 && x < X0 + SEARCH_W && y > 10)) return HTCAPTION;
@@ -3682,7 +3944,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_KEYDOWN:
-        if (wp == 'K' && (GetKeyState(VK_CONTROL) & 0x8000) && g_ob == OB_NONE && !g_modal.open) {   // быстрый поиск
+        if (g_lo.open && !g_modal.open) {   // окно параметров запуска Steam
+            if (wp == VK_ESCAPE) g_lo.open = false;
+            else if (wp == VK_RETURN && !g_busy) SaveLaunchOptions();
+        } else if (wp == 'K' && (GetKeyState(VK_CONTROL) & 0x8000) && g_ob == OB_NONE && !g_modal.open) {   // быстрый поиск
             if (g_palOpen) g_palOpen = false; else OpenPalette();
         } else if (g_palOpen && !g_modal.open) {
             if (wp == VK_ESCAPE) g_palOpen = false;
@@ -3698,6 +3963,22 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         InvalidateRect(h, nullptr, FALSE);
         return 0;
     case WM_CHAR:
+        if (g_lo.open && !g_modal.open) {   // ввод параметров запуска
+            wchar_t c = (wchar_t)wp;
+            if (c == 8) { if (!g_lo.text.empty()) g_lo.text.pop_back(); }
+            else if (c == 127) g_lo.text.clear();   // Ctrl+Backspace
+            else if (c == 22) {   // Ctrl+V — вставить из буфера обмена
+                if (OpenClipboard(h)) {
+                    if (HANDLE d = GetClipboardData(CF_UNICODETEXT)) if (auto p = (const wchar_t*)GlobalLock(d)) { g_lo.text += p; GlobalUnlock(d); }
+                    CloseClipboard();
+                    for (auto& ch : g_lo.text) if (ch == L'\r' || ch == L'\n' || ch == L'\t') ch = L' ';
+                    if (g_lo.text.size() > 500) g_lo.text.resize(500);
+                }
+            }
+            else if (c >= 32 && g_lo.text.size() < 500) g_lo.text += c;
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
         if (g_palOpen && !g_modal.open) {   // ввод в быстрый поиск
             wchar_t c = (wchar_t)wp;
             if (c == 8) { if (!g_palQ.empty()) g_palQ.pop_back(); }
@@ -3865,10 +4146,75 @@ static int Screenshots(const std::wstring& dir) {
     g_sideCollapsed = true; settle(); save(L"v29_collapsed");
     g_page = P_CAT0 + CAT_PERF; settle(); save(L"v29_collapsed_tweaks");
     g_sideCollapsed = false; g_page = P_HOME; settle();
+    // 3.0: параметры запуска Steam — карточки игр и окно с заготовками
+    LoadSteamOpts(); for (int k = 0; k < 40 && g_steamOptsState != 2; k++) Sleep(100);
+    g_page = P_GAMES; ResetScroll(Id(L"scroll", P_GAMES)); settle(); save(L"v30_games");
+    {
+        const GameInfo* pick = nullptr;
+        for (auto& g : g_games) if (g.key == L"steam.730") pick = &g;
+        if (!pick) for (auto& g : g_games) if (g.key.compare(0, 6, L"steam.") == 0) { pick = &g; break; }
+        if (pick) { OpenLaunchDlg(*pick); g_lo.text = L"-high -nojoy +fps_max 0"; settle(); save(L"v30_launch"); g_lo.open = false; }
+    }
+    g_page = P_CAT0 + CAT_POTATO; settle(); save(L"v30_potato");
     return 0;
 }
 
 // ============================================================ самотест движка (без изменения системы, кроме тестового ключа HKCU)
+// --steamtest копия.vdf отчёт.txt: правка параметров запуска на копии localconfig.vdf (сам Steam не трогается)
+static int SteamTest(const std::wstring& in, const std::wstring& out) {
+    std::wstring o; auto line = [&](const std::wstring& s) { o += s + L"\r\n"; };
+    std::string s; { std::ifstream f(in, std::ios::binary); s.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }
+    line(Fmt(L"размер: %zu байт", s.size()));
+    auto before = SteamLaunchParse(s);
+    line(Fmt(L"параметров запуска в исходном файле: %d", (int)before.size()));
+    std::string t = s; std::wstring err;
+    bool a = SteamLaunchEdit(t, L"730", L"-high -nojoy +fps_max 0", err);               line(L"730 — добавить: " + std::wstring(a ? L"да" : L"НЕТ " + err));
+    bool b = SteamLaunchEdit(t, L"999999990", L"-novid \"C:\\Моя папка\\cfg\" +exec x", err); line(L"новая игра — добавить: " + std::wstring(b ? L"да" : L"НЕТ " + err));
+    bool c = SteamLaunchEdit(t, L"730", L"-vulkan -high", err);                         line(L"730 — заменить: " + std::wstring(c ? L"да" : L"НЕТ " + err));
+    auto after = SteamLaunchParse(t);
+    line(L"после: 730 = [" + after[L"730"] + L"]");
+    line(L"после: 999999990 = [" + after[L"999999990"] + L"]");
+    line(Fmt(L"параметров после: %d (должно быть на 2 больше)", (int)after.size()));
+    { std::ofstream f(out + L".vdf", std::ios::binary); f.write(t.data(), t.size()); }
+    std::ofstream f(out, std::ios::binary); std::string u = "\xEF\xBB\xBF" + ToUtf8(o); f.write(u.data(), u.size());
+    return 0;
+}
+
+// --tweaktest out.txt: новые твики «Супер-картошки» — применить, проверить, откатить, проверить (нужны права администратора).
+// Что было включено до проверки, остаётся включённым; обои рабочего стола сверяются до и после.
+static int TweakTest(const std::wstring& outFile) {
+    std::wstring o; auto line = [&](const std::wstring& s) { o += s + L"\r\n"; };
+    std::wstring wallBefore; RegReadSz(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallPaper", wallBefore);
+    line(L"админ: " + std::wstring(IsAdmin() ? L"да" : L"нет"));
+    int inPotato = 0; for (auto& t : Tweaks()) if (InCat(t, CAT_POTATO)) inPotato++;
+    line(Fmt(L"твиков в «Супер-картошке»: %d", inPotato));
+    for (auto& g : PotatoGroups()) for (auto& id : g.second) {
+        bool found = false; for (auto& t : Tweaks()) if (t.id == id) found = true;
+        if (!found) line(L"  нет твика: " + id);
+    }
+    for (auto& t : Tweaks()) {
+        if (t.cat != CAT_POTATO) continue;
+        t.available = TweakIsAvailable(t);
+        bool before = t.available && TweakIsApplied(t);
+        if (!t.available) { line(t.id + L": недоступен"); continue; }
+        if (before) { line(t.id + L": уже был включён — не трогаю"); continue; }
+        ApplyTweak(t);
+        bool on = TweakIsApplied(t);
+        RevertTweak(t);
+        bool off = !TweakIsApplied(t);
+        line(t.id + Fmt(L": применился %s, откатился %s", on ? L"да" : L"НЕТ", off ? L"да" : L"НЕТ"));
+    }
+    std::wstring wallAfter; RegReadSz(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallPaper", wallAfter);
+    line(L"обои до: " + wallBefore);
+    line(L"обои после: " + wallAfter + (wallAfter == wallBefore ? L"  (совпадают)" : L"  (НЕ совпадают)"));
+    if (wallAfter != wallBefore) {   // страховка: вернуть картинку как была
+        RegWriteSz(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallPaper", wallBefore);
+        SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, (PVOID)wallBefore.c_str(), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+    }
+    std::ofstream f(outFile, std::ios::binary); std::string u = "\xEF\xBB\xBF" + ToUtf8(o); f.write(u.data(), u.size());
+    return 0;
+}
+
 static int SelfTest(const std::wstring& outFile) {
     std::wstring out;
     auto line = [&](const std::wstring& s) { out += s + L"\r\n"; };
@@ -3975,22 +4321,24 @@ static int SelfTest(const std::wstring& outFile) {
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
     if (!RequireSupportedWindows(L"FullOptimizer")) return 0;
     int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    std::wstring shots, selftest;
+    std::wstring shots, selftest, tweaktest;
     bool noAdmin = false;   // --noadmin: открыть окно без повышения прав (только для проверки интерфейса)
     bool onboard = false;   // --onboard: всегда начинать с выбора «новичок / профи» (запуск из AfterInstall)
     for (int i = 1; i < argc; i++) {
+        if (i + 2 < argc && !wcscmp(argv[i], L"--steamtest")) return SteamTest(argv[i + 1], argv[i + 2]);
         if (!wcscmp(argv[i], L"--noadmin")) noAdmin = true;
         if (!wcscmp(argv[i], L"--onboard")) onboard = true;
     }
     for (int i = 1; i + 1 < argc; i++) {
         if (!wcscmp(argv[i], L"--shots")) shots = argv[i + 1];
         if (!wcscmp(argv[i], L"--selftest")) selftest = argv[i + 1];
+        if (!wcscmp(argv[i], L"--tweaktest")) tweaktest = argv[i + 1];   // проверка: применить и откатить новые твики
         if (!wcscmp(argv[i], L"--ny")) g_nyForce = _wtoi(argv[i + 1]) ? 1 : 0;   // проверка: 1 — сезон, 0 — не сезон
         if (!wcscmp(argv[i], L"--framestat")) g_frameStatFile = argv[i + 1];   // проверка: счётчики кадров раз в секунду
         if (!wcscmp(argv[i], L"--snowtest")) g_snowTest = _wtoi(argv[i + 1]) != 0;
         if (!wcscmp(argv[i], L"--page")) g_startPage = !wcscmp(argv[i + 1], L"monitor") ? P_MONITOR : !wcscmp(argv[i + 1], L"home") ? P_HOME : -1;
     }
-    if (shots.empty() && selftest.empty() && !noAdmin && !IsAdmin()) {
+    if (shots.empty() && selftest.empty() && tweaktest.empty() && !noAdmin && !IsAdmin()) {
         wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
         SHELLEXECUTEINFOW sei{ sizeof sei }; sei.lpVerb = L"runas"; sei.lpFile = exe; sei.nShow = SW_SHOWNORMAL;
         if (onboard) sei.lpParameters = L"--onboard";
@@ -4008,6 +4356,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
     if (g_mode == 0 || onboard) g_ob = OB_CHOOSE;   // первый запуск — спрашиваем «новичок или профи»
 
     if (!selftest.empty()) { RefreshTweakStates(); BuildTips(); return SelfTest(selftest); }
+    if (!tweaktest.empty()) return TweakTest(tweaktest);
     if (!shots.empty()) {
         ScanWork(false); TakePending(); RefreshGames(); TakeProblems(); BuildTips(); AddFortniteTip();
         g_winget = WingetDetect();   // реальные состояния программ для скриншота магазина

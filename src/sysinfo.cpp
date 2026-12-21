@@ -1,9 +1,23 @@
 #include "app.h"
+#include <winioctl.h>
 #include <dxgi.h>
 #include <powrprof.h>
 
 static SysInfo g_sys;
 SysInfo& Sys() { return g_sys; }
+
+// жёсткий диск или SSD: у HDD есть «штраф за поиск» (головки двигаются), у SSD нет. Без прав администратора тоже работает
+static int SystemDiskIsHdd() {
+    wchar_t win[MAX_PATH]; if (!GetWindowsDirectoryW(win, MAX_PATH)) return -1;
+    wchar_t dev[] = L"\\\\.\\C:"; dev[4] = win[0];
+    HANDLE h = CreateFileW(dev, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    STORAGE_PROPERTY_QUERY q{}; q.PropertyId = StorageDeviceSeekPenaltyProperty; q.QueryType = PropertyStandardQuery;
+    DEVICE_SEEK_PENALTY_DESCRIPTOR d{}; DWORD got = 0;
+    BOOL ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, &d, sizeof d, &got, nullptr);
+    CloseHandle(h);
+    return ok && got >= sizeof d ? (d.IncursSeekPenalty ? 1 : 0) : -1;
+}
 
 static ULONGLONG g_pi, g_pk, g_pu;
 static ULONGLONG FT(const FILETIME& f) { return ((ULONGLONG)f.dwHighDateTime << 32) | f.dwLowDateTime; }
@@ -76,6 +90,7 @@ void InitSysInfo() {
         size_t a = s.find_first_not_of(L' '); g_sys.cpu = a == std::wstring::npos ? s : s.substr(a);
     }
     g_sys.threads = (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    g_sys.sysDiskHdd = SystemDiskIsHdd();
     DWORD len = 0; GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
     std::vector<BYTE> lp(len);
     if (len && GetLogicalProcessorInformationEx(RelationProcessorCore, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)lp.data(), &len)) {

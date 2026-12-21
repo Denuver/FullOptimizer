@@ -287,9 +287,20 @@ bool RevertTweak(Tweak& t) {
         }
     }
     // 2) чего нет в бэкапе — возвращаем к значениям Windows по умолчанию
-    for (size_t k = 0; k < ops.size(); k++) if (!restoredReg.count(k)) OpWriteDefault(ops[k]);
-    for (size_t k = 0; k < t.svc.size(); k++)
-        if (!restoredSvc.count(k) && QuerySvc(t.svc[k].name).exists) SetSvc(t.svc[k].name, t.svc[k].defStart, t.svc[k].defDelayed);
+    //    (если тот же параметр раньше сохранил другой твик — берём исходное значение у него, а его запись не трогаем)
+    for (size_t k = 0; k < ops.size(); k++) {
+        if (restoredReg.count(k)) continue;
+        const BackupRec* other = nullptr;
+        for (auto& r : recs) if (r.f.size() >= 6 && SameRegKey(r, ops[k])) { other = &r; break; }
+        if (other) RestoreRegRec(*other); else OpWriteDefault(ops[k]);
+    }
+    for (size_t k = 0; k < t.svc.size(); k++) {
+        if (restoredSvc.count(k) || !QuerySvc(t.svc[k].name).exists) continue;
+        const BackupRec* other = nullptr;
+        for (auto& r : recs) if (r.kind == L"S" && r.f.size() >= 3 && IEq(r.f[0], t.svc[k].name)) { other = &r; break; }
+        if (other) SetSvc(t.svc[k].name, (DWORD)_wtoi(other->f[1].c_str()), other->f[2] == L"1");
+        else SetSvc(t.svc[k].name, t.svc[k].defStart, t.svc[k].defDelayed);
+    }
     if (!t.pow.empty()) {
         GUID sch = ActiveScheme();
         for (size_t k = 0; k < t.pow.size(); k++) if (!restoredPow.count(k)) PowWrite(sch, t.pow[k].sub, t.pow[k].setting, t.pow[k].def);

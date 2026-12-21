@@ -230,11 +230,18 @@ int KillProcessGroup(const ProcGroup& g, std::wstring& err) {
     int killed = 0; DWORD lastErr = 0;
     for (DWORD pid : g.pids) {
         if (pid == GetCurrentProcessId()) continue;
-        HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+        HANDLE h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (h) {   // пока было открыто подтверждение, Windows могла отдать этот номер другой программе
+            wchar_t buf[1024]; DWORD n = 1024;
+            if (QueryFullProcessImageNameW(h, 0, buf, &n)) {
+                std::wstring p(buf, n);
+                if (!IEq(p.substr(p.find_last_of(L'\\') + 1), g.exe)) { CloseHandle(h); continue; }
+            }
+        }
         if (h && TerminateProcess(h, 1)) killed++;
         else lastErr = GetLastError();
         if (h) CloseHandle(h);
     }
-    if (!killed) err = lastErr == ERROR_ACCESS_DENIED ? L"нет доступа" : Fmt(L"ошибка %lu", lastErr);
+    if (!killed) err = !lastErr ? L"программа уже закрыта" : lastErr == ERROR_ACCESS_DENIED ? L"нет доступа" : Fmt(L"ошибка %lu", lastErr);
     return killed;
 }

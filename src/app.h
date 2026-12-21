@@ -10,10 +10,11 @@
 #include <vector>
 #include <functional>
 #include <cstdint>
+#include <map>
 
 // ============================================================ о программе
 #define APP_NAME    L"FullOptimizer"
-#define APP_VERSION L"2.9"
+#define APP_VERSION L"3.1"
 #define APP_AUTHOR  L"Denuver"
 #define APP_GITHUB  L"https://github.com/Denuver"
 
@@ -70,7 +71,7 @@ RegOp RSx(HKEY root, const std::wstring& path, const std::wstring& name, const s
 struct SvcOp { std::wstring name; DWORD start; DWORD defStart; bool defDelayed; };
 struct PowOp { GUID sub, setting; DWORD value, def; };
 
-enum Category { CAT_PERF, CAT_GAMES, CAT_GPU, CAT_NET, CAT_INPUT, CAT_MEM, CAT_UI, CAT_PRIVACY, CAT_SERVICES, CAT_APPS, CAT_EXPERT, CAT_COUNT };
+enum Category { CAT_PERF, CAT_GAMES, CAT_GPU, CAT_NET, CAT_INPUT, CAT_MEM, CAT_UI, CAT_PRIVACY, CAT_SERVICES, CAT_APPS, CAT_EXPERT, CAT_POTATO, CAT_COUNT };
 enum Risk { RISK_SAFE, RISK_MED, RISK_HIGH };
 
 struct Tweak {
@@ -79,6 +80,7 @@ struct Tweak {
     bool rec = false, desktopOnly = false, reboot = false;
     bool manualRevert = false;                 // не откатывается массово (удалённые приложения)
     bool win11Only = false;                    // есть только в Windows 11 — на Windows 10 скрыт
+    bool potato = false;                       // ещё и в разделе «Супер-картошка» (твик из другого раздела)
     std::vector<RegOp> reg;
     std::vector<SvcOp> svc;
     std::vector<PowOp> pow;
@@ -97,6 +99,9 @@ const wchar_t* CategoryDesc(int c);
 const wchar_t* CategoryIcon(int c);
 bool IsRecommended(const Tweak& t);
 bool InFullOptimize(const Tweak& t);   // рекомендуемые, кроме удаления приложений
+inline bool InCat(const Tweak& t, int c) { return t.cat == c || (c == CAT_POTATO && t.potato); }   // твик показан в этом разделе
+const std::vector<std::pair<std::wstring, std::vector<std::wstring>>>& PotatoGroups();   // «Супер-картошка»: группы и порядок
+bool PotatoAutoPick(const Tweak& t);   // попадает ли в «Выбрать для картошки»
 bool TweakIsApplied(Tweak& t);
 bool TweakIsAvailable(Tweak& t);
 bool ApplyTweak(Tweak& t);
@@ -182,6 +187,16 @@ void RemoveCustomGame(const std::wstring& exe);
 std::wstring SteamPath();
 std::vector<std::wstring> SteamLibraryPaths();
 
+// ============================================================ параметры запуска Steam (steamlaunch.cpp)
+std::map<std::wstring, std::wstring> SteamLaunchAll();   // appid → параметры (аккаунт, который последним входил в Steam)
+bool SteamLaunchSet(const std::wstring& appid, const std::wstring& opts, std::wstring& err);   // только при закрытом Steam
+bool SteamLaunchEdit(std::string& vdf, const std::wstring& appid, const std::wstring& opts, std::wstring& err);   // правка текста файла
+std::map<std::wstring, std::wstring> SteamLaunchParse(const std::string& vdf);
+std::wstring SteamLocalConfig();
+bool SteamRunning();
+bool SteamShutdown(int timeoutMs);   // steam.exe -shutdown и ждать выхода
+void SteamStartAsUser();             // запустить снова обычным пользователем (не от администратора)
+
 // ============================================================ Fortnite
 struct FortniteInfo {
     bool iniFound = false, running = false, backup = false;
@@ -206,6 +221,7 @@ struct SysInfo {
     int ramSpeed = 0, ramModules = 0, monW = 0, monH = 0, monHz = 0, monMaxHz = 0;
     double cpuLoad = 0, ramLoad = 0;
     bool laptop = false, onBattery = false;
+    int  sysDiskHdd = -1;   // системный диск: 1 — жёсткий диск (HDD), 0 — SSD, -1 — не удалось узнать
     std::vector<Tip> tips;
 };
 SysInfo& Sys();

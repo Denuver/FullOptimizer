@@ -12,7 +12,7 @@ std::vector<Tweak>& Tweaks() { return g_tweaks; }
 
 const wchar_t* CategoryName(int c) {
     static const wchar_t* n[] = { L"Производительность", L"Игры", L"Видеокарта", L"Сеть", L"Мышь и клавиатура",
-                                  L"Память и диск", L"Интерфейс", L"Конфиденциальность", L"Службы", L"Приложения", L"Экспериментальные" };
+                                  L"Память и диск", L"Интерфейс", L"Конфиденциальность", L"Службы", L"Приложения", L"Экспериментальные", L"Супер-картошка" };
     return n[c];
 }
 const wchar_t* CategoryDesc(int c) {
@@ -28,11 +28,12 @@ const wchar_t* CategoryDesc(int c) {
         L"Фоновые службы, которые не нужны большинству игроков",
         L"Удаление предустановленных приложений Windows",
         L"bcdedit, VBS, Spectre, MSI-режим — твики из платных паков",
+        L"Максимум из слабого железа: всё лишнее выключено, всё нужное — на полную",
     };
     return d[c];
 }
 const wchar_t* CategoryIcon(int c) {
-    static const wchar_t* i[] = { L"\xEC4A", L"\xE7FC", L"\xE7F4", L"\xE774", L"\xE962", L"\xEDA2", L"\xE771", L"\xE72E", L"\xE912", L"\xE71D", L"\xE7BA" };
+    static const wchar_t* i[] = { L"\xEC4A", L"\xE7FC", L"\xE7F4", L"\xE774", L"\xE962", L"\xEDA2", L"\xE771", L"\xE72E", L"\xE912", L"\xE71D", L"\xE7BA", L"\xE945" };
     return i[c];
 }
 
@@ -1493,4 +1494,77 @@ void InitTweaks() {
         t.reg = { RDx(HKLM, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power", L"CoalescingTimerInterval", 0),
                   RDx(HKLM, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel", L"CoalescingTimerInterval", 0) };
     }
+
+    // ==================================================== СУПЕР-КАРТОШКА: твики только для очень слабых ПК
+    // (в разделе также собраны самые сильные твики из других разделов — см. PotatoGroups)
+    {
+        Tweak& t = Add(L"potato.thumbs", CAT_POTATO, L"Проводник без миниатюр — только значки",
+            L"Папки с фото и видео открываются сразу: Проводнику не нужно читать каждый файл и строить превью. На жёстком диске и слабом процессоре разница видна сразу.");
+        t.reg = { RD(HKCU, ADV, L"IconsOnly", 1, 0) };
+        t.refresh = Broadcast;
+    }
+    {
+        Tweak& t = Add(L"potato.wallpaper", CAT_POTATO, L"Однотонный фон вместо картинки рабочего стола",
+            L"Картинка рабочего стола постоянно занимает память (на 4K — десятки мегабайт). При 2–4 ГБ ОЗУ это заметно. Откат вернёт вашу картинку.");
+        t.reg = { RS(HKCU, DESK, L"WallPaper", L"", L"") };
+        t.refresh = [] {   // применить сразу: Windows перечитывает фон только по SPI_SETDESKWALLPAPER
+            std::wstring w; RegReadSz(HKCU, L"Control Panel\\Desktop", L"WallPaper", w);
+            SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, (PVOID)w.c_str(), SPIF_SENDCHANGE);
+        };
+    }
+    {
+        Tweak& t = Add(L"potato.defender", CAT_POTATO, L"Антивирус: проверки не выше 20% процессора",
+            L"Защитник Windows продолжает защищать, но плановые проверки идут с низким приоритетом и не забирают весь слабый процессор (обычно — до 50%).");
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Scan", L"AvgCPULoadFactor", 20),
+                  RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Scan", L"LowCpuPriority", 1) };
+    }
+    {
+        Tweak& t = Add(L"potato.browsers", CAT_POTATO, L"Браузеры не работают после закрытия",
+            L"Chrome, Brave и Яндекс Браузер полностью выгружаются из памяти, когда закрыто последнее окно, и не держат сотни мегабайт ОЗУ в фоне. Для Edge — твик «Запретить Edge работать в фоне».");
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Google\\Chrome", L"BackgroundModeEnabled", 0),
+                  RDx(HKLM, L"SOFTWARE\\Policies\\BraveSoftware\\Brave", L"BackgroundModeEnabled", 0),
+                  RDx(HKLM, L"SOFTWARE\\Policies\\YandexBrowser", L"BackgroundModeEnabled", 0) };
+    }
+    {
+        Tweak& t = Add(L"potato.wunotify", CAT_POTATO, L"Обновления Windows — только по кнопке «Установить»",
+            L"Windows сообщает о новых обновлениях, но не скачивает и не ставит их сама посреди игры или работы. Не забывайте обновляться раз в пару недель. В Windows «Домашняя» может не сработать.");
+        t.risk = RISK_MED;
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU", L"NoAutoUpdate", 0),
+                  RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU", L"AUOptions", 2) };
+    }
+    {
+        Tweak& t = Add(L"potato.onedrive", CAT_POTATO, L"Отключить OneDrive",
+            L"OneDrive не запускается и не синхронизирует файлы в фоне — меньше нагрузка на диск и сеть. Только если не храните файлы в OneDrive: файлы «только в облаке» будут недоступны до отката.");
+        t.risk = RISK_MED;
+        t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows\\OneDrive", L"DisableFileSyncNGSC", 1) };
+    }
+
+    // самые сильные твики из других разделов тоже показываются в «Супер-картошке» (состояние и откат общие)
+    for (auto& g : PotatoGroups())
+        for (auto& id : g.second)
+            for (auto& t : g_tweaks)
+                if (t.id == id && t.cat != CAT_POTATO) t.potato = true;
+}
+
+// «Супер-картошка»: группы и порядок показа
+const std::vector<std::pair<std::wstring, std::vector<std::wstring>>>& PotatoGroups() {
+    static const std::vector<std::pair<std::wstring, std::vector<std::wstring>>> g = {
+        { L"ПРОЦЕССОР И ПИТАНИЕ — ВЕСЬ ПОТЕНЦИАЛ ЖЕЛЕЗА",
+          { L"perf.plan", L"perf.throttle", L"perf.parking", L"perf.boost", L"perf.epp", L"perf.priosep", L"games.mode", L"games.mmcss", L"games.prio" } },
+        { L"ФОН И ПАМЯТЬ — БОЛЬШЕ СВОБОДНОЙ ОЗУ",
+          { L"exp.svchost", L"perf.bgapps", L"perf.edge", L"potato.browsers", L"potato.defender", L"svc.sysmain", L"svc.search", L"svc.diagtrack", L"games.dvr", L"potato.onedrive" } },
+        { L"ДИСК — МЕНЬШЕ ФОНОВОЙ ЗАПИСИ И ЧТЕНИЯ",
+          { L"mem.lastaccess", L"mem.83", L"mem.hiber", L"perf.maintenance", L"net.dop2p", L"net.bgdl", L"games.storeauto", L"potato.wunotify" } },
+        { L"ИНТЕРФЕЙС — ЛЕГЧЕ ДЛЯ ПРОЦЕССОРА И ВИДЕОКАРТЫ",
+          { L"ui.visualfx", L"ui.anim", L"ui.transparency", L"potato.wallpaper", L"potato.thumbs", L"ui.widgets", L"ui.copilotbtn", L"ui.startdelay", L"ui.menudelay" } },
+        { L"МАКСИМУМ ЦЕНОЙ ЗАЩИТЫ — ДЛЯ СТАРЫХ ПРОЦЕССОРОВ",
+          { L"exp.spectre", L"exp.vbs" } },
+    };
+    return g;
+}
+// «Выбрать для картошки»: безопасные твики раздела + объединение svchost (заметно экономит ОЗУ); без «осторожно» и того, что меняет привычки
+bool PotatoAutoPick(const Tweak& t) {
+    if (!t.available || (t.desktopOnly && Sys().laptop)) return false;
+    if (t.id == L"exp.svchost") return true;
+    return t.risk == RISK_SAFE;
 }
