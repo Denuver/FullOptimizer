@@ -35,6 +35,7 @@ uint32_t BG = 0x0E1016, SIDE = 0x11141C, CARD = 0x161A24, CARD2 = 0x1B2030, BORD
          ACC1 = 0x7C5CFF, ACC2 = 0x00C8FF, HERO1 = 0x2E2378, HERO2 = 0x0B4C6A,
          GREEN = 0x3DDC97, YELLOW = 0xFFB547, RED = 0xFF5C7A, BLUE = 0x7FD8FF;
 bool animOn = true, glowOn = true;
+bool flatStyle = false;
 
 static const Theme THEMES[] = {
     //  название         описание                         bg        side      card      card2     border    track     acc1      acc2      hero1     hero2
@@ -62,6 +63,11 @@ void ApplyThemeData(const Theme& t) {
 
 D2D1_COLOR_F Mix(D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
     return D2D1::ColorF(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t);
+}
+D2D1_COLOR_F OnAccent(float a) {   // на светлой заливке (бирюза, лайм) белый текст не читается — берём тёмный
+    auto lin = [](uint32_t v) { float x = (v & 255) / 255.f; return x <= 0.04045f ? x / 12.92f : std::pow((x + 0.055f) / 1.055f, 2.4f); };
+    float l = 0.2126f * lin(ACC1 >> 16) + 0.7152f * lin(ACC1 >> 8) + 0.0722f * lin(ACC1);
+    return flatStyle && l > 0.30f ? C(0x0B0D12, a) : C(0xFFFFFF, a);
 }
 static uint32_t Pack(D2D1_COLOR_F c) {
     return ((uint32_t)(c.r * 255) << 16) | ((uint32_t)(c.g * 255) << 8) | (uint32_t)(c.b * 255);
@@ -201,7 +207,7 @@ void FillGrad(R r, float rad, D2D1_COLOR_F a, D2D1_COLOR_F b, float opacity) {
     ID2D1LinearGradientBrush* br = it != g_grads.end() ? it->second : (g_grads[key] = MakeGrad(a, b));
     GradFill(br, r, rad, opacity);
 }
-void FillAccent(R r, float rad, float opacity) { GradFill(g_accent, r, rad, opacity); }
+void FillAccent(R r, float rad, float opacity) { if (flatStyle) Fill(r, C(ACC1, opacity), rad); else GradFill(g_accent, r, rad, opacity); }
 void Circle(float cx, float cy, float rad, D2D1_COLOR_F c) {
     g_brush->SetColor(c); rt->FillEllipse(D2D1::Ellipse({ cx, cy }, rad, rad), g_brush);
 }
@@ -409,15 +415,16 @@ bool Button(uint64_t id, R r, const std::wstring& label, BtnKind k, bool enabled
     D2D1_COLOR_F fg = C(TEXT, op);
     switch (k) {
     case BTN_PRIMARY:
+        if (flatStyle && !enabled) { Fill(r, C(CARD2), rad); Stroke(r, C(BORDER), rad); fg = C(DIM); break; }
         FillAccent(r, rad, op);
         if (h > 0) Fill(r, C(0xFFFFFF, 0.08f * std::min(h, 1.f) - (h > 1 ? 0.12f : 0)), rad);
-        fg = C(0xFFFFFF, op); break;
+        fg = OnAccent(op); break;
     case BTN_SECONDARY:
         Fill(r, Mix(C(CARD2), Mix(C(CARD2), C(0xFFFFFF), 0.08f), std::min(h, 1.f)), rad);
         Stroke(r, Mix(C(BORDER, op), C(0xFFFFFF, op), 0.05f), rad);
         fg = C(0xDCE0EA, op); break;
     case BTN_GHOST:
-        Fill(r, C(0x232838, 0.9f * std::min(h, 1.f)), rad);
+        Fill(r, C(flatStyle ? CARD2 : 0x232838, 0.9f * std::min(h, 1.f)), rad);
         fg = C(MUTED, op); fg = Mix(fg, C(TEXT, op), std::min(h, 1.f)); break;
     case BTN_DANGER:
         Fill(r, Mix(C(0x2A1820), C(0x3A1E28), std::min(h, 1.f)), rad);
@@ -461,7 +468,9 @@ void Ring(float cx, float cy, float radius, float thick, float frac) {
     rt->DrawEllipse(D2D1::Ellipse({ cx, cy }, radius, radius), g_brush, thick);
     if (frac <= 0.001f) return;
     g_accent->SetStartPoint({ cx - radius, cy - radius }); g_accent->SetEndPoint({ cx + radius, cy + radius }); g_accent->SetOpacity(1);
-    if (frac >= 0.999f) { rt->DrawEllipse(D2D1::Ellipse({ cx, cy }, radius, radius), g_accent, thick); return; }
+    ID2D1Brush* rb = g_accent;
+    if (flatStyle) { g_brush->SetColor(C(ACC1)); rb = g_brush; }
+    if (frac >= 0.999f) { rt->DrawEllipse(D2D1::Ellipse({ cx, cy }, radius, radius), rb, thick); return; }
     const float PI = 3.14159265f;
     float a0 = -PI / 2, a1 = a0 + frac * 2 * PI;
     ID2D1PathGeometry* g = nullptr; factory->CreatePathGeometry(&g);
@@ -470,7 +479,7 @@ void Ring(float cx, float cy, float radius, float thick, float frac) {
     s->AddArc(D2D1::ArcSegment({ cx + radius * std::cos(a1), cy + radius * std::sin(a1) }, { radius, radius }, 0,
                                D2D1_SWEEP_DIRECTION_CLOCKWISE, frac > 0.5f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
     s->EndFigure(D2D1_FIGURE_END_OPEN); s->Close(); s->Release();
-    rt->DrawGeometry(g, g_accent, thick, g_roundCap);
+    rt->DrawGeometry(g, rb, thick, g_roundCap);
     g->Release();
 }
 float Badge(float x, float y, const std::wstring& s, D2D1_COLOR_F fg, D2D1_COLOR_F bg) {
@@ -622,7 +631,7 @@ void EndScroll(float contentBottom) {
     if (s.content > viewH + 1) {
         float th = std::max(40.f, viewH * viewH / s.content);
         float ty = view.top + (viewH - th) * (s.y / std::max(1.f, s.content - viewH));
-        Fill(Rc(view.right - 5, ty, 4, th), C(0x3A4052, 0.9f), 2);
+        Fill(Rc(view.right - 5, ty, 4, th), flatStyle ? Mix(C(TRACK), C(0xFFFFFF), 0.14f) : C(0x3A4052, 0.9f), 2);
     }
 }
 }

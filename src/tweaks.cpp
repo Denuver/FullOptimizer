@@ -1549,15 +1549,15 @@ void InitTweaks() {
 // «Супер-картошка»: группы и порядок показа
 const std::vector<std::pair<std::wstring, std::vector<std::wstring>>>& PotatoGroups() {
     static const std::vector<std::pair<std::wstring, std::vector<std::wstring>>> g = {
-        { L"ПРОЦЕССОР И ПИТАНИЕ — ВЕСЬ ПОТЕНЦИАЛ ЖЕЛЕЗА",
+        { L"Процессор и питание — весь потенциал железа",
           { L"perf.plan", L"perf.throttle", L"perf.parking", L"perf.boost", L"perf.epp", L"perf.priosep", L"games.mode", L"games.mmcss", L"games.prio" } },
-        { L"ФОН И ПАМЯТЬ — БОЛЬШЕ СВОБОДНОЙ ОЗУ",
+        { L"Фон и память — больше свободной ОЗУ",
           { L"exp.svchost", L"perf.bgapps", L"perf.edge", L"potato.browsers", L"potato.defender", L"svc.sysmain", L"svc.search", L"svc.diagtrack", L"games.dvr", L"potato.onedrive" } },
-        { L"ДИСК — МЕНЬШЕ ФОНОВОЙ ЗАПИСИ И ЧТЕНИЯ",
+        { L"Диск — меньше фоновой записи и чтения",
           { L"mem.lastaccess", L"mem.83", L"mem.hiber", L"perf.maintenance", L"net.dop2p", L"net.bgdl", L"games.storeauto", L"potato.wunotify" } },
-        { L"ИНТЕРФЕЙС — ЛЕГЧЕ ДЛЯ ПРОЦЕССОРА И ВИДЕОКАРТЫ",
+        { L"Интерфейс — легче для процессора и видеокарты",
           { L"ui.visualfx", L"ui.anim", L"ui.transparency", L"potato.wallpaper", L"potato.thumbs", L"ui.widgets", L"ui.copilotbtn", L"ui.startdelay", L"ui.menudelay" } },
-        { L"МАКСИМУМ ЦЕНОЙ ЗАЩИТЫ — ДЛЯ СТАРЫХ ПРОЦЕССОРОВ",
+        { L"Максимум ценой защиты — для старых процессоров",
           { L"exp.spectre", L"exp.vbs" } },
     };
     return g;

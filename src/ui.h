@@ -19,6 +19,8 @@ void         ApplyTheme(int i);       // меняет палитру; гради
 void         ApplyThemeData(const Theme& t);
 const Theme& NewYearTheme();          // сезонная новогодняя тема (не входит в ThemeCount)
 extern bool  animOn, glowOn;          // настройки: анимации и эффекты свечения
+extern bool  flatStyle;               // 3.2: ровный цвет вместо градиентов (включает только FullOptimizer)
+D2D1_COLOR_F OnAccent(float a = 1.f); // читаемый цвет текста на фирменной заливке
 
 // слой с прозрачностью для плавного появления страниц
 void BeginFade(float opacity);
