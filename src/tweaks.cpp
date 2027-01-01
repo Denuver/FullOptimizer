@@ -7,6 +7,7 @@
 #define HKLM HKEY_LOCAL_MACHINE
 #define HKCU HKEY_CURRENT_USER
 
+void AddProTweaks(std::vector<Tweak>& all);
 static std::vector<Tweak> g_tweaks;
 std::vector<Tweak>& Tweaks() { return g_tweaks; }
 
@@ -128,7 +129,7 @@ static Tweak& Add(const wchar_t* id, int cat, const wchar_t* title, const wchar_
 
 void InitTweaks() {
     g_tweaks.clear();
-    g_tweaks.reserve(256);
+    g_tweaks.reserve(512);
     const std::wstring MM    = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile";
     const std::wstring GAMES = MM + L"\\Tasks\\Games";
     const std::wstring CDM   = L"Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager";
@@ -302,8 +303,8 @@ void InitTweaks() {
     // ==================================================== СЕТЬ
     {
         Tweak& t = Add(L"net.throttle", CAT_NET, L"Отключить ограничение сетевых пакетов (NetworkThrottlingIndex)",
-            L"Windows перестаёт ограничивать обработку сетевого трафика во время воспроизведения мультимедиа.");
-        t.rec = true;
+            L"Есть почти в каждом платном паке. Windows перестаёт ограничивать обработку сетевого трафика, пока играет звук или видео. Независимые замеры снижения задержки не показали, в части случаев она растёт — поэтому твик больше не рекомендуется. Проверяйте замером.");
+        t.risk = RISK_MED;
         t.reg = { RD(HKLM, MM, L"NetworkThrottlingIndex", 0xFFFFFFFF, 10) };
     }
     {
@@ -756,11 +757,11 @@ void InitTweaks() {
         };
     }
     Bcd(L"exp.hyperv", L"Отключить гипервизор Hyper-V",
-        L"Windows загружается без гипервизора: +FPS на системах, где он активен. Перестанут работать WSL2, Docker, Windows Sandbox, эмуляторы Android на Hyper-V и защита VBS.",
+        L"Windows загружается без гипервизора: +FPS на системах, где он активен. Перестанут работать WSL2, Docker, Windows Sandbox, эмуляторы Android на Hyper-V и защита VBS. VALORANT и League of Legends могут не запуститься: на части ПК античит Vanguard требует VBS.",
         L"hypervisorlaunchtype", L"off", RISK_HIGH);
     {
         Tweak& t = Add(L"exp.vbs", CAT_EXPERT, L"Отключить VBS и целостность памяти (HVCI)",
-            L"Виртуализационная защита ядра стоит до 5–10% FPS — Microsoft сама советует отключать её для игр. Минус: ниже защита от вредоносных драйверов. Если VBS закреплён в UEFI, твик не сработает.");
+            L"Виртуализационная защита ядра стоит до 5–10% FPS — Microsoft сама советует отключать её для игр. Минус: ниже защита от вредоносных драйверов. Если VBS закреплён в UEFI, твик не сработает. VALORANT и League of Legends могут не запуститься: на части ПК античит Vanguard требует эту защиту.");
         t.risk = RISK_HIGH; t.reboot = true;
         t.reg = { RDx(HKLM, L"SYSTEM\\CurrentControlSet\\Control\\DeviceGuard", L"EnableVirtualizationBasedSecurity", 0),
                   RDx(HKLM, L"SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity", L"Enabled", 0) };
@@ -966,6 +967,12 @@ void InitTweaks() {
     Nic(L"net.lso", L"Отключить Large Send Offload (LSO)",
         L"Помогает при скачках пинга и «рывках» в онлайн-играх на некоторых сетевых картах Realtek и Intel.",
         { L"*LsoV2IPv4", L"*LsoV2IPv6", L"*LsoV1IPv4" }, RISK_MED);
+    Nic(L"net.uso", L"Отключить UDP Segmentation Offload (USO)",
+        L"Сетевая карта не копит исходящие UDP-пакеты в пачки. Онлайн-шутеры общаются с сервером именно по UDP. Есть только у новых сетевых карт.",
+        { L"*UsoIPv4", L"*UsoIPv6" }, RISK_MED);
+    Nic(L"net.wifi", L"Wi-Fi без экономии энергии и склейки пакетов",
+        L"Адаптер Wi-Fi не засыпает между пакетами и отдаёт каждый пакет сразу. Меньше скачков пинга по Wi-Fi; на ноутбуке чуть больше расход батареи.",
+        { L"LowPowerEnable", L"uAPSDSupport", L"*PacketCoalescing", L"*WdiRscIPv4", L"*WdiRscIPv6" }, RISK_MED);
     Nic(L"net.wol", L"Отключить Wake-on-LAN",
         L"Компьютер не просыпается сам от сетевых пакетов (частая причина «ПК включился ночью»).",
         { L"*WakeOnMagicPacket", L"*WakeOnPattern", L"WakeOnLink", L"S5WakeOnLan" }, RISK_SAFE);
@@ -1173,7 +1180,7 @@ void InitTweaks() {
     }
     {
         Tweak& t = Add(L"net.tunnels", CAT_NET, L"Отключить IPv6-туннели (Teredo, 6to4, ISATAP)",
-            L"Виртуальные туннельные адаптеры, которые почти никому не нужны. Обычный IPv6 продолжит работать. Может понадобиться для голосового чата Xbox.");
+            L"Виртуальные туннельные адаптеры, которые почти никому не нужны. Обычный IPv6 продолжит работать. Может понадобиться для голосового чата Xbox. Не сочетается с «Предпочитать IPv4»: действует тот, что включён последним.");
         t.risk = RISK_MED; t.reboot = true;
         t.reg = { RDx(HKLM, L"SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters", L"DisabledComponents", 0x01) };
     }
@@ -1355,7 +1362,7 @@ void InitTweaks() {
     }
     {
         Tweak& t = Add(L"net.ipv4pref", CAT_NET, L"Предпочитать IPv4 вместо IPv6",
-            L"Официальный способ Microsoft: IPv6 остаётся включённым, но соединения сначала идут по IPv4. Помогает, если у провайдера кривой IPv6 и в играх или лаунчерах долгое подключение.");
+            L"Официальный способ Microsoft: IPv6 остаётся включённым, но соединения сначала идут по IPv4. Помогает, если у провайдера кривой IPv6 и в играх или лаунчерах долгое подключение. Не сочетается с «Отключить IPv6-туннели»: действует тот, что включён последним.");
         t.risk = RISK_MED; t.reboot = true;
         t.reg = { RDx(HKLM, L"SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters", L"DisabledComponents", 0x20) };
     }
@@ -1538,6 +1545,8 @@ void InitTweaks() {
         t.risk = RISK_MED;
         t.reg = { RDx(HKLM, L"SOFTWARE\\Policies\\Microsoft\\Windows\\OneDrive", L"DisableFileSyncNGSC", 1) };
     }
+
+    AddProTweaks(g_tweaks);   // набор 3.5 (tweaks_pro.cpp)
 
     // самые сильные твики из других разделов тоже показываются в «Супер-картошке» (состояние и откат общие)
     for (auto& g : PotatoGroups())

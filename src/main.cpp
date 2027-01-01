@@ -25,7 +25,7 @@ static const float Y0 = TOPH + 6;
 static float W = BASE_W, H = BASE_H, X1 = W - 36, CW = X1 - X0, Y1 = H - 26;
 static void SetLogicalSize(float w, float h) { W = w; H = h; X0 = SIDEW + 24; X1 = W - 36; CW = X1 - X0; Y1 = H - 26; }
 
-enum Page { P_HOME, P_SCAN, P_GAMES, P_FORTNITE, P_CAT0, P_CLEAN = P_CAT0 + CAT_COUNT, P_STARTUP, P_INSTALL, P_TOOLS, P_DIAG, P_THEME, P_LOG, P_INFO, P_NET, P_PROBLEMS, P_MONITOR, P_COUNT };
+enum Page { P_HOME, P_SCAN, P_GAMES, P_FORTNITE, P_CAT0, P_CLEAN = P_CAT0 + CAT_COUNT, P_STARTUP, P_INSTALL, P_TOOLS, P_DIAG, P_THEME, P_LOG, P_INFO, P_NET, P_PROBLEMS, P_MONITOR, P_VALORANT, P_UNINST, P_FPS, P_COUNT };
 static std::atomic<int> g_winget{ -1 };   // -1 проверяем, 0 нет winget, 1 работает
 static int g_page = P_SCAN;
 
@@ -286,7 +286,7 @@ static void StartScan() {
 
 // ============================================================ Fortnite: системные твики
 static const wchar_t* FN_TWEAKS[] = { L"perf.plan", L"perf.parking", L"perf.usb", L"perf.aspm", L"perf.throttle", L"games.mode", L"games.dvr",
-                                      L"games.mmcss", L"games.prio", L"games.noreboot", L"gpu.windowed", L"input.accel", L"net.throttle", L"perf.edge" };
+                                      L"games.mmcss", L"games.prio", L"games.noreboot", L"gpu.windowed", L"input.accel", L"perf.edge" };
 static std::vector<int> FortniteTweakIdx(int* on = nullptr, int* total = nullptr) {
     std::vector<int> r; int a = 0, t = 0;
     for (auto id : FN_TWEAKS)
@@ -395,6 +395,7 @@ static void UpdateFestiveTimer() {
 }
 
 static void SaveSettings();
+extern std::atomic<int> g_fpsPhase;
 static void DrawSidebar() {
     g_tipText.clear();
     // 3.2: меню — отдельная панель с отступом от краёв окна
@@ -428,8 +429,9 @@ static void DrawSidebar() {
     NavItem(P_MONITOR, L"\xE9D2", L"Монитор", y); y += st;
     NavItem(P_SCAN, L"\xE721", L"Сканирование", y, g_scanning ? L"…" : L""); y += st;
     NavItem(P_PROBLEMS, L"\xE7BA", L"Возможные проблемы", y, !g_problemsChecked ? L"…" : g_problems.empty() ? L"" : std::to_wstring(g_problems.size())); y += st;
-    // Fortnite — подстраница «Игрового буста»
-    NavItem(P_GAMES, L"\xE7FC", L"Игровой буст", y, std::to_wstring(g_games.size()), g_page == P_FORTNITE); y += st + 4;
+    // Fortnite и Valorant — подстраницы «Игрового буста»
+    NavItem(P_GAMES, L"\xE7FC", L"Игровой буст", y, std::to_wstring(g_games.size()), g_page == P_FORTNITE || g_page == P_VALORANT); y += st;
+    NavItem(P_FPS, L"\xE9D9", L"Замер FPS", y, g_fpsPhase ? L"…" : L""); y += st + 4;
     SectionLabel(L"Твики", y); y += 24;
     // «Супер-картошка» — первой в списке, дальше разделы как раньше
     static const int ORDER[] = { CAT_POTATO, CAT_PERF, CAT_GAMES, CAT_GPU, CAT_NET, CAT_INPUT, CAT_MEM, CAT_UI, CAT_PRIVACY, CAT_SERVICES, CAT_APPS, CAT_EXPERT };
@@ -449,6 +451,7 @@ static void DrawSidebar() {
         int upd = 0; for (auto& p : Packages()) if (p.upgrade) upd++;
         NavItem(P_INSTALL, L"\xE896", L"Магазин программ", y, g_winget < 0 ? L"…" : upd ? Fmt(L"%d", upd) : L""); y += st;
     }
+    NavItem(P_UNINST, L"\xE738", L"Удаление программ", y); y += st;
     NavItem(P_TOOLS, L"\xE90F", L"Инструменты", y); y += st;
     NavItem(P_DIAG, L"\xE9D9", L"Диагностика", y); y += st;
     NavItem(P_THEME, L"\xE790", L"Оформление", y); y += st;
@@ -1095,6 +1098,7 @@ static void DrawToasts() {
 
 // ============================================================ магазин программ (winget)
 // g_search объявлен выше
+static bool SearchPage() { return g_page == P_INSTALL || g_page == P_TOOLS || (g_page == P_UNINST && !g_busy); }   // страницы со строкой поиска
 static bool g_searchFocus = false, g_keepFocus = false;   // g_keepFocus: страницу сменил Ctrl+F
 static R g_searchRect{};
 static int g_storeFilter = -1;   // -1 все, -2 выбранные, -3 установленные, -4 обновления, 0.. — группа
@@ -2645,6 +2649,10 @@ static void PageGames() {
             Text(L"Графика", Rc(x + 20, ry, 120, 28), 14, C(TEXT), 600, AL_LEFT, true);
             float bw = ButtonW(L"Fortnite буст", L"\xE72A", 12.5f);
             if (Button(Id(L"gfn", i), Rc(x + cw - 20 - bw, ry, bw, 30), L"Fortnite буст", BTN_SECONDARY, true, L"\xE72A", 12.5f)) g_page = P_FORTNITE;
+        } else if (g.cfg == GCFG_VALORANT) {
+            Text(L"Графика и Vanguard", Rc(x + 20, ry, 200, 28), 14, C(TEXT), 600, AL_LEFT, true);
+            float bw = ButtonW(L"Valorant буст", L"\xE72A", 12.5f);
+            if (Button(Id(L"gvl", i), Rc(x + cw - 20 - bw, ry, bw, 30), L"Valorant буст", BTN_SECONDARY, true, L"\xE72A", 12.5f)) g_page = P_VALORANT;
         } else if (g.cfg == GCFG_UE && !g_gameCfg[i]) {
             Text(L"Графику настройте в игре: стандартного файла Unreal Engine нет", Rc(x + 20, ry, cw - 40, 28), 12, C(DIM), 400, AL_LEFT, true);
         } else if (g.cfg != GCFG_NONE) {
@@ -2862,6 +2870,570 @@ static void PageFortnite() {
     EndScroll(y);
 }
 
+// ============================================================ замер FPS
+static std::mutex g_fpsMx;                       // g_runs, g_auto
+static std::vector<FpsRun> g_runs;
+static std::vector<FpsAuto> g_auto;
+static bool g_fpsLoaded = false, g_fpsKey = false;
+static std::atomic<bool> g_fpsStop{ false };
+std::atomic<int> g_fpsPhase{ 0 };         // 0 — ничего, 1 — отсчёт, 2 — замер, 3 — автопроверка
+static std::atomic<int> g_fpsCount{ 0 }, g_fpsPct{ 0 }, g_fpsLive{ 0 };
+static int g_fpsTab = 0, g_fpsLen = 60;
+static std::wstring g_fpsGame;                   // какую игру показываем (exe)
+static std::set<std::wstring> g_autoOff = { L"perf.incthr", L"perf.dechold", L"perf.latencyhint" };   // по умолчанию — только основные;        // твики, снятые с автопроверки
+static const int HK_FPS = 41;
+static void FpsLoad() {
+    if (g_fpsLoaded) return;
+    g_fpsLoaded = true;
+    { std::lock_guard<std::mutex> lk(g_fpsMx); g_runs = FpsLoadRuns(); g_auto = FpsLoadAuto(); }
+    if (g_hwnd) g_fpsKey = RegisterHotKey(g_hwnd, HK_FPS, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F8) != 0;   // действует, пока открыта программа
+}
+static unsigned long long NowFt() { FILETIME f; GetSystemTimeAsFileTime(&f); return ((unsigned long long)f.dwHighDateTime << 32) | f.dwLowDateTime; }
+static std::wstring FtStr(unsigned long long t) { FILETIME f{ (DWORD)t, (DWORD)(t >> 32) }; SYSTEMTIME u, l; FileTimeToSystemTime(&f, &u); SystemTimeToTzSpecificLocalTime(nullptr, &u, &l); return Fmt(L"%02d.%02d %02d:%02d", l.wDay, l.wMonth, l.wHour, l.wMinute); }
+// найти игру: после отсчёта она должна быть на экране. Звук — чтобы было понятно прямо из игры
+static DWORD FpsPickGame(bool count, std::wstring& exe, std::wstring& title, std::wstring& err) {
+    if (!FpsEngine(err)) return 0;
+    if (count) { g_fpsPhase = 1; for (int k = 7; k > 0; k--) { if (g_fpsStop) { err = L"остановлено"; return 0; } g_fpsCount = k; SetBusyText(Fmt(L"Переключитесь в игру: замер через %d", k)); Sleep(1000); } }
+    DWORD pid = FpsForeground(exe, title);
+    if (!pid) { err = L"на экране нет игры — переключитесь в неё, пока идёт отсчёт"; return 0; }
+    for (int k = 0; k < 30 && FpsNow(pid) < 5; k++) Sleep(100);
+    if (FpsNow(pid) < 5) { err = title + L" не выводит кадры — откройте игру, а не меню лаунчера"; return 0; }
+    return pid;
+}
+static void FpsStart(bool count) {
+    if (g_busy) return;
+    FpsLoad(); g_fpsStop = false; g_fpsPct = 0; int len = g_fpsLen; auto set = FpsTweakSet();
+    StartTask(L"Замер FPS…", [count, len, set] {
+        std::wstring exe, title, err; DWORD pid = FpsPickGame(count, exe, title, err); FpsRun r; bool ok = false;
+        if (pid) {
+            g_fpsPhase = 2; Beep(880, 120); SetBusyText(L"Замер FPS: " + title);
+            ok = FpsMeasure(pid, len, r, g_fpsStop, [&](int ms) { g_fpsPct = ms / (len * 10); if (ms % 500 == 0) { g_fpsLive = (int)(FpsNow(pid) + 0.5); if (g_hwnd) PostMessageW(g_hwnd, WM_APP_REDRAW, 0, 0); } }, err, false);
+        }
+        g_fpsPhase = 0;
+        if (ok) {
+            r.exe = exe; r.title = title; r.when = NowFt(); r.boot = FpsBootId(); r.tweaks = set; r.hz = Sys().monHz;
+            { std::lock_guard<std::mutex> lk(g_fpsMx); g_runs.push_back(r); FpsSaveRuns(g_runs); g_fpsGame = exe; }
+            Beep(1175, 120); Beep(1568, 160);
+            Log(Fmt(L"✔ %s: средний FPS %.0f, 1%% low %.0f", title.c_str(), r.avg, r.low1));
+        } else { Beep(330, 300); Log(L"✗ Замер FPS: " + err); }
+    });
+}
+static void FpsStartAuto(std::vector<int> idx) {
+    FpsLoad(); g_fpsStop = false; g_fpsPct = 0;
+    StartTask(L"Автопроверка твиков…", [idx] {
+        std::wstring exe, title, err; DWORD pid = FpsPickGame(true, exe, title, err); int done = 0;
+        if (pid) {
+            g_fpsPhase = 3; Beep(880, 120);
+            for (size_t k = 0; k < idx.size() && !g_fpsStop; k++) {
+                SetBusyText(L"Проверяю: " + Tweaks()[idx[k]].title); FpsAuto a; err.clear();
+                bool ok = FpsAutoTest(idx[k], pid, a, g_fpsStop, [&](int p) { g_fpsPct = (int)((k * 100 + p) / idx.size()); g_fpsLive = (int)(FpsNow(pid) + 0.5); if (g_hwnd) PostMessageW(g_hwnd, WM_APP_REDRAW, 0, 0); }, err, 6, 10, false);
+                if (!ok) { Log(L"  " + Tweaks()[idx[k]].title + L": " + err); if (err.find(L"свёрнута") != std::wstring::npos) break; continue; }
+                a.title = title; a.when = NowFt(); done++;
+                std::lock_guard<std::mutex> lk(g_fpsMx); g_auto.erase(std::remove_if(g_auto.begin(), g_auto.end(), [&](const FpsAuto& x) { return x.id == a.id; }), g_auto.end()); g_auto.push_back(a); FpsSaveAuto(g_auto);
+            }
+        }
+        g_fpsPhase = 0;
+        if (done) { Beep(1175, 120); Beep(1568, 160); Log(Fmt(L"✔ Автопроверка закончена, твиков проверено: %d", done)); } else { Beep(330, 300); Log(L"✗ Автопроверка: " + err); }
+    });
+}
+static void VerdictLook(int v, const wchar_t*& icon, uint32_t& col) { icon = v == FV_BETTER ? L"\xE73E" : v == FV_WORSE ? L"\xE711" : v == FV_MIXED ? L"\xE7BA" : L"\xE738"; col = v == FV_BETTER ? GREEN : v == FV_WORSE ? RED : v == FV_MIXED ? YELLOW : MUTED; }
+static std::wstring Pct(double p) { return Fmt(p >= 0 ? L"+%.1f%%" : L"−%.1f%%", std::fabs(p)); }
+static Tweak* TweakById(const std::wstring& id) { for (auto& t : Tweaks()) if (t.id == id) return &t; return nullptr; }
+static int TweakIndex(const std::wstring& id) { for (int i = 0; i < (int)Tweaks().size(); i++) if (Tweaks()[i].id == id) return i; return -1; }
+
+static float FpsRunning(float y) {   // карточка во время замера
+    Card(Rc(X0, y, CW, 150));
+    float f = g_fpsPhase == 1 ? (7 - g_fpsCount) / 7.f : g_fpsPct / 100.f;
+    Ring(X0 + 78, y + 75, 42, 8, Anim(Id(L"fpsring"), f, 10.f));
+    Text(g_fpsPhase == 1 ? std::to_wstring(g_fpsCount) : Fmt(L"%d%%", (int)g_fpsPct), Rc(X0 + 28, y + 57, 100, 36), 22, C(TEXT), 700, AL_CENTER, true);
+    Text(g_fpsPhase == 1 ? L"Переключитесь в игру" : g_fpsPhase == 3 ? L"Идёт автопроверка" : L"Идёт замер", Rc(X0 + 150, y + 30, CW - 420, 30), 20, C(TEXT), 600, AL_LEFT, true);
+    Text(g_fpsPhase == 1 ? L"Alt+Tab в игру. Начало и конец замера будут слышны по звуку." : g_fpsPhase == 3 ? BusyText() + Fmt(L"  ·  сейчас %d FPS. Оставайтесь на одном месте и не сворачивайте игру.", (int)g_fpsLive) : Fmt(L"Сейчас %d FPS. Играйте как обычно и не сворачивайте игру.", (int)g_fpsLive),
+         Rc(X0 + 150, y + 64, CW - 420, 50), 13, C(MUTED), 400, AL_LEFT, false, true);
+    if (Button(Id(L"fpsstop"), Rc(X0 + CW - 20 - 170, y + 54, 170, 42), L"Остановить", BTN_SECONDARY, !g_fpsStop, L"\xE711")) g_fpsStop = true;
+    return y + 166;
+}
+static void FpsBar(float x, float y, float w, const wchar_t* name, const FpsDelta& d, bool capped) {
+    float mx = (float)std::max(d.before, d.after); if (mx <= 0) mx = 1;
+    float bw = w - 150 - 70 - 130;
+    Text(name, Rc(x, y, 150, 44), 13, C(TEXT), 600, AL_LEFT, true);
+    for (int k = 0; k < 2; k++) {
+        double v = k ? d.after : d.before; float yy = y + 4 + k * 20; R tr = Rc(x + 150 + 44, yy + 3, bw - 44, 10);
+        Text(k ? L"после" : L"до", Rc(x + 150, yy - 2, 42, 20), 11.5f, C(MUTED), 400, AL_LEFT, true);
+        Fill(tr, C(TRACK), 5); R f = tr; f.right = tr.left + (tr.right - tr.left) * (float)(v / mx); Fill(f, k ? C(ACC1) : C(MUTED, 0.6f), 5);
+        Text(Fmt(L"%.0f", v), Rc(x + 150 + bw + 8, yy - 3, 60, 20), 13, C(TEXT), 600, AL_LEFT, true);
+    }
+    uint32_t col = capped ? MUTED : d.sign > 0 ? GREEN : d.sign < 0 ? RED : MUTED;
+    Text(Pct(d.pct), Rc(x + w - 130, y + 2, 130, 22), 16, C(col), 700, AL_RIGHT, true);
+    Text(Fmt(L"погрешность ±%.1f%%", d.noise), Rc(x + w - 150, y + 24, 150, 18), 11.5f, C(DIM), 400, AL_RIGHT, true);
+}
+static float FpsCompareView(float y, const std::vector<FpsRun>& runs) {
+    // игры, которые замеряли: последняя — первой
+    std::vector<std::pair<std::wstring, std::wstring>> games; for (size_t i = runs.size(); i-- > 0;) { bool has = false; for (auto& g : games) if (IEq(g.first, runs[i].exe)) has = true; if (!has) games.push_back({ runs[i].exe, runs[i].title }); }
+    bool known = false; for (auto& g : games) if (IEq(g.first, g_fpsGame)) known = true; if (!known) g_fpsGame = games[0].first;
+    if (games.size() > 1) { float cx = X0, w = 0; for (int i = 0; i < (int)games.size() && i < 6; i++) { if (Chip(Id(L"fpsgame", i), cx, y, games[i].second, IEq(games[i].first, g_fpsGame), w)) g_fpsGame = games[i].first; cx += w + 8; if (cx > X1 - 120) break; } y += 44; }
+    auto c = FpsMakeCompare(runs, g_fpsGame);
+    if (!c.pair) {
+        Card(Rc(X0, y, CW, 112));
+        Text(Fmt(L"Замер «до» готов: средний FPS %.0f, 1%% low %.0f", c.after.avg, c.after.low1), Rc(X0 + 24, y + 20, CW - 48, 28), 18, C(TEXT), 600, AL_LEFT, true);
+        Text(c.nAfter < 3 ? Fmt(L"Замеров: %d. Сделайте ещё %d в том же месте игры, чтобы вывод был точным. Потом включите или выключите твики, при необходимости перезагрузитесь и замерьте снова.", c.nAfter, 3 - c.nAfter)
+                          : std::wstring(L"Теперь включите или выключите твики, при необходимости перезагрузите ПК и замерьте снова в том же месте. Программа сама поймёт, что изменилось."), Rc(X0 + 24, y + 54, CW - 48, 44), 13, C(MUTED), 400, AL_LEFT, false, true);
+        return y + 128;
+    }
+    // --- вывод
+    const wchar_t* ic; uint32_t col; VerdictLook(c.verdict, ic, col); bool blocked = c.pending == (int)c.changed.size() && c.pending > 0;
+    std::wstring t, d;
+    if (blocked) { ic = L"\xE777"; col = YELLOW; t = L"Сначала перезагрузите ПК"; d = L"Изменённые твики начнут работать только после перезагрузки. Перезагрузитесь и замерьте ещё раз."; }
+    else if (c.capped) { ic = L"\xE946"; col = YELLOW; t = L"FPS упирается в лимит"; d = Fmt(L"И до, и после получается около %d — это частота монитора. Выключите VSync и лимит FPS в игре, иначе разницу не увидеть.", c.after.hz); }
+    else if (c.verdict == FV_BETTER) { t = L"Стало лучше — оставляйте"; d = L"Прирост больше погрешности замеров, твики помогают."; }
+    else if (c.verdict == FV_WORSE) { t = L"Стало хуже — лучше вернуть"; d = L"Потеря больше погрешности замеров."; }
+    else if (c.verdict == FV_MIXED) { t = L"Спорный результат"; d = c.avg.sign > 0 ? L"Средний FPS вырос, но просадки стали глубже. Для плавности важнее 1% low." : L"Средний FPS ниже, зато просадки меньше. Если игра стала плавнее, можно оставить."; }
+    else { t = L"Всё норм: разницы нет"; d = L"Изменение меньше обычного разброса FPS. Твики не мешают, но и прироста в этой игре не дают."; }
+    if (c.rough && !blocked) d += Fmt(L" Оценка грубая: замеров до — %d, после — %d. Сделайте хотя бы по 3.", c.nBefore, c.nAfter);
+    float dh = TextH(d, CW - 130, 13), h = 62 + dh + 24 + 3 * 54 + 130;
+    Card(Rc(X0, y, CW, h));
+    Circle(X0 + 46, y + 44, 22, C(col, 0.16f)); Text(ic, Rc(X0 + 24, y + 22, 44, 44), 19, C(col), 400, AL_CENTER, true, false, F_ICON);
+    Text(t, Rc(X0 + 86, y + 20, CW - 120, 30), 20, C(TEXT), 600, AL_LEFT, true);
+    Text(d, Rc(X0 + 86, y + 54, CW - 130, dh + 2), 13, C(MUTED), 400, AL_LEFT, false, true);
+    float by = y + 62 + dh + 20;
+    FpsBar(X0 + 24, by, CW - 48, L"Средний FPS", c.avg, c.capped); by += 54;
+    FpsBar(X0 + 24, by, CW - 48, L"1% low (просадки)", c.low1, c.capped); by += 54;
+    FpsBar(X0 + 24, by, CW - 48, L"0.1% low (фризы)", c.low01, c.capped); by += 54;
+    {   // ход последнего замера «до» и «после»
+        float mx = 1; for (float v : c.before.series) mx = std::max(mx, v); for (float v : c.after.series) mx = std::max(mx, v);
+        Text(L"FPS во время последних замеров", Rc(X0 + 24, by, 300, 18), 12, C(MUTED), 400, AL_LEFT, true);
+        Circle(X1 - 150, by + 9, 4, C(MUTED)); Text(L"до", Rc(X1 - 140, by, 40, 18), 12, C(MUTED), 400, AL_LEFT, true); Circle(X1 - 90, by + 9, 4, C(ACC1)); Text(L"после", Rc(X1 - 80, by, 60, 18), 12, C(MUTED), 400, AL_LEFT, true);
+        AreaGraphCached(Id(L"fpsgraph"), c.after.when ^ (c.before.when << 1) ^ ACC1, Rc(X0 + 24, by + 24, CW - 48, 84), c.after.series, mx * 1.1f, C(ACC1), (int)std::max<size_t>(2, std::max(c.after.series.size(), c.before.series.size())), &c.before.series, C(MUTED));
+    }
+    y += h + 16;
+    // --- что с каждым твиком
+    Text(Fmt(L"Что изменилось между замерами: %d", (int)c.changed.size()), Rc(X0 + 4, y, CW, 22), 13, C(MUTED), 600, AL_LEFT, true);
+    std::vector<FpsChange> back;
+    for (auto& x : c.changed) { Tweak* tw = TweakById(x.id); if (tw && tw->applied == x.on && !x.pending) back.push_back(x); }
+    if (!blocked && !c.capped && c.verdict == FV_WORSE && !back.empty()) {
+        float w = ButtonW(L"Вернуть как было", L"\xE7A7");
+        if (Button(Id(L"fpsback"), Rc(X1 - w, y - 8, w, 34), L"Вернуть как было", BTN_PRIMARY, !g_busy, L"\xE7A7"))
+            Confirm(L"Вернуть твики как было?", Fmt(L"Твиков: %d. Они вернутся к состоянию, которое было при замере «до».", (int)back.size()), L"Вернуть", [back] { g_sel.clear(); for (auto& x : back) { int i = TweakIndex(x.id); if (i >= 0) SelSet(i, !x.on); } ApplySelection(); });
+    }
+    y += 32;
+    for (auto& x : c.changed) {
+        Tweak* tw = TweakById(x.id); std::wstring name = tw ? tw->title : x.id, rec; uint32_t rc2 = MUTED; bool risky = tw && tw->risk != RISK_SAFE;
+        if (x.pending) { rec = L"ждёт перезагрузки"; rc2 = YELLOW; }
+        else if (c.capped) rec = L"не видно из-за лимита FPS";
+        else if (c.verdict == FV_BETTER) { rec = x.on ? L"оставить включённым" : L"оставить выключенным"; rc2 = GREEN; }
+        else if (c.verdict == FV_WORSE) { rec = x.on ? L"лучше выключить" : L"лучше включить обратно"; rc2 = RED; }
+        else if (c.verdict == FV_MIXED) { rec = L"проверьте отдельно"; rc2 = YELLOW; }
+        else if (x.on && risky) { rec = L"можно выключить: риск есть, пользы не видно"; rc2 = YELLOW; }
+        else rec = L"всё норм, можно оставить";
+        Card(Rc(X0, y, CW, 50)); Text(x.on ? L"\xE710" : L"\xE738", Rc(X0 + 18, y, 20, 50), 12, C(x.on ? GREEN : MUTED), 400, AL_LEFT, true, false, F_ICON);
+        Text(name, Rc(X0 + 48, y, CW - 420, 50), 13.5f, C(TEXT), 600, AL_LEFT, true);
+        Text(rec, Rc(X0 + CW - 360, y, 342, 50), 13, C(rc2), 600, AL_RIGHT, true);
+        y += 56;
+    }
+    if (c.changed.size() > 1 && !blocked) { const wchar_t* n = L"Изменено несколько твиков сразу, поэтому вывод — общий для всех. Чтобы узнать, какой именно помогает или мешает, меняйте по одному."; Text(n, Rc(X0 + 4, y + 2, CW - 8, 36), 12.5f, C(MUTED), 400, AL_LEFT, false, true); y += 34; }
+    return y + 12;
+}
+static float FpsAutoView(float y) {
+    std::vector<FpsAuto> res; { std::lock_guard<std::mutex> lk(g_fpsMx); res = g_auto; }
+    auto all = FpsAutoTweaks(); std::vector<int> go; for (int i : all) if (!g_autoOff.count(Tweaks()[i].id)) go.push_back(i);
+    Card(Rc(X0, y, CW, 128));
+    Text(L"Программа сама включает и выключает твики и меряет FPS", Rc(X0 + 24, y + 18, CW - 290, 28), 17, C(TEXT), 600, AL_LEFT, true);
+    Text(L"Зайдите в игру и встаньте там, где ничего не меняется: стрельбище или пустая карта. Каждый твик проверяется 12 раз по 10 секунд вперемешку, поэтому случайные скачки FPS не мешают. В конце всё вернётся как было. Сюда входят только твики, которые действуют сразу; остальные проверяйте режимом «До и после».",
+         Rc(X0 + 24, y + 50, CW - 290, 70), 12.5f, C(MUTED), 400, AL_LEFT, false, true);
+    if (Button(Id(L"autogo"), Rc(X1 - 20 - 220, y + 42, 220, 44), Fmt(L"Проверить (%d мин)", ((int)go.size() * 23 + 9) / 10), BTN_PRIMARY, !go.empty() && !g_busy && !Sys().onBattery, L"\xE768", 14)) FpsStartAuto(go);
+    y += 144;
+    if (Sys().onBattery) { Text(L"Ноутбук работает от батареи — подключите зарядку: проверяются настройки питания от сети.", Rc(X0 + 4, y - 4, CW, 22), 13, C(YELLOW), 600, AL_LEFT, true); y += 28; }
+    for (int i : all) {
+        Tweak& t = Tweaks()[i]; const FpsAuto* a = nullptr; for (auto& x : res) if (x.id == t.id) a = &x;
+        float h = a ? 108.f : 62.f; R r = Rc(X0, y, CW, h); uint64_t id = Id(L"autot", i); bool sel = !g_autoOff.count(t.id);
+        R b = Rc(X0 + 18, y + 20, 22, 22); bool cl = !g_busy && Clickable(id, Rc(X0, y, CW - 220, h)); float s = Anim(id ^ 0x91ull, sel ? 1.f : 0.f, 16.f);
+        Card(r, std::min(HoverAnim(id, r), 1.f));
+        Stroke(b, Mix(C(DIM), C(ACC1), s), 6, 1.5f); if (s > 0.01f) { FillAccent(b, 6, s); Text(L"\xE73E", b, 11, OnAccent(s), 400, AL_CENTER, true, false, F_ICON); }
+        Text(t.title, Rc(X0 + 56, y + 10, CW - 400, 22), 14, C(TEXT), 600, AL_LEFT, true);
+        Text(t.applied ? L"сейчас включён" : L"сейчас выключен", Rc(X0 + 56, y + 32, 300, 20), 12, C(MUTED), 400, AL_LEFT, true);
+        if (a) {
+            const wchar_t* ic; uint32_t col; VerdictLook(a->verdict, ic, col);
+            bool want = a->verdict == FV_BETTER ? true : a->verdict == FV_WORSE ? false : t.applied;
+            std::wstring v = a->verdict == FV_BETTER ? (t.applied ? L"помогает — оставить" : L"помогает — включить") : a->verdict == FV_WORSE ? (t.applied ? L"мешает — выключить" : L"мешает — не включать") : a->verdict == FV_MIXED ? L"спорно — решайте по ощущениям" : t.applied && t.risk != RISK_SAFE ? L"разницы нет — можно выключить" : L"разницы нет — всё норм";
+            Text(v, Rc(X0 + CW - 340, y + 10, 322, 22), 14, C(col), 600, AL_RIGHT, true);
+            if (want != t.applied) { if (Button(Id(L"autofix", i), Rc(X0 + CW - 18 - 130, y + 60, 130, 34), want ? L"Включить" : L"Выключить", BTN_PRIMARY, !g_busy, nullptr, 12.5f)) { g_sel.clear(); SelSet(i, want); ApplySelection(); } }
+            else Text(a->title + L" · " + FtStr(a->when), Rc(X0 + CW - 340, y + 34, 322, 18), 12, C(DIM), 400, AL_RIGHT, true);
+            auto cell = [&](float x, const wchar_t* n, const FpsDelta& d) { Text(n, Rc(x, y + 60, 110, 18), 12, C(MUTED), 400, AL_LEFT, true); Text(Fmt(L"%.0f → %.0f", d.before, d.after), Rc(x, y + 78, 120, 20), 13.5f, C(TEXT), 600, AL_LEFT, true); Text(Pct(d.pct) + Fmt(L" (±%.1f%%)", d.noise), Rc(x + 110, y + 78, 150, 20), 13, C(std::fabs(d.pct) <= d.noise ? MUTED : d.pct > 0 ? GREEN : RED), 600, AL_LEFT, true); };
+            cell(X0 + 56, L"Средний FPS", a->avg); cell(X0 + 350, L"1% low", a->low1);
+        }
+        if (cl) { if (sel) g_autoOff.insert(t.id); else g_autoOff.erase(t.id); }
+        y += h + 8;
+    }
+    return y;
+}
+static void PageFps() {
+    FpsLoad();
+    float y = PageHeader(L"Замер FPS", L"Что на самом деле дают твики в вашей игре");
+    std::vector<FpsRun> runs; { std::lock_guard<std::mutex> lk(g_fpsMx); runs = g_runs; }
+    bool active = g_fpsPhase > 0;
+    { float cx = X0, w = 0; if (Chip(Id(L"fpstab", 0), cx, y, L"До и после", g_fpsTab == 0, w)) g_fpsTab = 0; cx += w + 8; if (Chip(Id(L"fpstab", 1), cx, y, L"Автопроверка", g_fpsTab == 1, w)) g_fpsTab = 1; }
+    if (g_fpsTab == 0 && !active) {
+        float w = 0, cx = X1 - 230; static const int LEN[] = { 30, 60, 120 };
+        if (Button(Id(L"fpsgo"), Rc(X1 - 214, y - 3, 214, 38), L"Начать замер", BTN_PRIMARY, !g_busy, L"\xE768")) FpsStart(true);
+        for (int k = 2; k >= 0; k--) { std::wstring l = Fmt(L"%d с", LEN[k]); w = TextW(l, 12.5f, 600) + 28; cx -= w; if (Chip(Id(L"fpslen", k), cx, y, l, g_fpsLen == LEN[k], w)) g_fpsLen = LEN[k]; cx -= 6; }
+    }
+    y += 48;
+    BeginScroll(Id(L"scroll", P_FPS), Rc(X0 - 4, y, CW + 12, Y1 - y));
+    if (active) y = FpsRunning(y);
+    if (g_fpsTab == 1) y = FpsAutoView(y);
+    else {
+        if (runs.empty() && !active) {
+            Card(Rc(X0, y, CW, 236));
+            Text(L"Как проверить твики", Rc(X0 + 24, y + 20, CW - 48, 28), 18, C(TEXT), 600, AL_LEFT, true);
+            const wchar_t* ST[] = { L"Запустите игру и нажмите «Начать замер». За 7 секунд переключитесь в игру. Или нажмите Ctrl+Shift+F8 прямо в игре.", L"Сделайте 3 замера в одном и том же месте: FPS всегда немного скачет, по одному замеру легко ошибиться.",
+                                    L"Включите или выключите твики. Если нужно, перезагрузите компьютер.", L"Замерьте ещё 3 раза там же. Программа сравнит и скажет, что оставить, а что выключить." };
+            for (int k = 0; k < 4; k++) { float yy = y + 62 + k * 40; Circle(X0 + 38, yy + 13, 13, C(ACC1, 0.18f)); Text(std::to_wstring(k + 1), Rc(X0 + 25, yy, 26, 26), 13, C(ACC1), 700, AL_CENTER, true); Text(ST[k], Rc(X0 + 66, yy - 4, CW - 100, 36), 13, C(0xD5D8E2), 400, AL_LEFT, true, true); }
+            y += 252;
+        }
+        if (!runs.empty()) y = FpsCompareView(y, runs);
+        if (!runs.empty()) {
+            Text(L"Все замеры", Rc(X0 + 4, y + 4, 300, 22), 13, C(MUTED), 600, AL_LEFT, true);
+            float w = ButtonW(L"Очистить", nullptr, 12.5f);
+            if (Button(Id(L"fpsclear"), Rc(X1 - w, y - 2, w, 32), L"Очистить", BTN_GHOST, !g_busy, nullptr, 12.5f)) Confirm(L"Удалить замеры этой игры?", L"Сравнение начнётся заново.", L"Удалить", [] { std::lock_guard<std::mutex> lk(g_fpsMx); g_runs.erase(std::remove_if(g_runs.begin(), g_runs.end(), [](const FpsRun& r) { return IEq(r.exe, g_fpsGame); }), g_runs.end()); FpsSaveRuns(g_runs); });
+            y += 34; int shown = 0;
+            for (size_t i = runs.size(); i-- > 0 && shown < 20;) {
+                auto& r = runs[i]; if (!IEq(r.exe, g_fpsGame)) continue; shown++;
+                Card(Rc(X0, y, CW, 44)); bool cur = r.tweaks == runs.back().tweaks;
+                Text(FtStr(r.when), Rc(X0 + 18, y, 110, 44), 12.5f, C(MUTED), 500, AL_LEFT, true); Text(r.title, Rc(X0 + 130, y, CW - 640, 44), 13, C(TEXT), 600, AL_LEFT, true);
+                Text(Fmt(L"%.0f", r.avg), Rc(X1 - 480, y, 70, 44), 14, C(TEXT), 700, AL_RIGHT, true); Text(L"FPS", Rc(X1 - 404, y, 34, 44), 12, C(MUTED), 400, AL_LEFT, true);
+                Text(Fmt(L"1%% low %.0f", r.low1), Rc(X1 - 360, y, 90, 44), 12.5f, C(MUTED), 500, AL_LEFT, true); Text(Fmt(L"%.0f с", r.sec), Rc(X1 - 260, y, 50, 44), 12.5f, C(MUTED), 400, AL_LEFT, true);
+                Text(Fmt(L"твиков %d", (int)r.tweaks.size()), Rc(X1 - 200, y, 110, 44), 12.5f, C(cur ? ACC1 : MUTED), 500, AL_LEFT, true);
+                if (Button(Id(L"fpsdel", (int)i), Rc(X1 - 44, y + 6, 34, 32), L"", BTN_GHOST, !g_busy, L"\xE711", 11)) { std::lock_guard<std::mutex> lk(g_fpsMx); if (i < g_runs.size() && g_runs[i].when == r.when) { g_runs.erase(g_runs.begin() + i); FpsSaveRuns(g_runs); } }
+                y += 50;
+            }
+        }
+    }
+    EndScroll(y);
+}
+
+// ============================================================ удаление программ
+static std::mutex g_unMx;                       // g_progs, g_left
+static std::vector<Program> g_progs;
+static std::vector<Leftover> g_left;
+static std::atomic<int> g_unLoad{ 0 };          // 0 — не читали, 1 — читаем, 2 — готово
+static std::atomic<int> g_unPhase{ 0 };         // 0 — список, 1 — работает деинсталлятор, 2 — остатки
+static std::atomic<bool> g_unStop{ false }, g_unSizeStop{ false };
+static Program g_unProg;
+static int g_unSort = 0;                        // 0 — по имени, 1 — по размеру, 2 — новые, 3 — компоненты
+static void LoadPrograms() {
+    if (g_unLoad == 1) return;
+    g_unLoad = 1;
+    std::thread([] {
+        auto v = EnumPrograms();
+        { std::lock_guard<std::mutex> lk(g_unMx); g_progs = v; }
+        g_unLoad = 2; if (g_hwnd) PostMessageW(g_hwnd, WM_APP_REDRAW, 0, 0);
+        for (auto& p : v) {   // размер многие программы не записывают — считаем папку
+            if (p.size || p.location.empty() || p.component || g_unSizeStop) continue;
+            uint64_t s = FolderSize(p.location, &g_unSizeStop);
+            { std::lock_guard<std::mutex> lk(g_unMx); for (auto& q : g_progs) if (q.root == p.root && q.key == p.key) q.size = s; }
+            if (g_hwnd) PostMessageW(g_hwnd, WM_APP_REDRAW, 0, 0);
+        }
+    }).detach();
+}
+static void ScanLeft(const Program& p) {
+    SetBusyText(L"Ищу остатки: " + p.name);
+    auto v = FindLeftovers(p);
+    { std::lock_guard<std::mutex> lk(g_unMx); g_left = v; }
+    g_unPhase = 2;
+    Log(v.empty() ? L"✔ " + p.name + L": остатков не найдено" : Fmt(L"🔍 %s: найдено остатков — %d", p.name.c_str(), (int)v.size()));
+}
+static void StartUninstall(const Program& p, bool force) {
+    g_unProg = p; g_unStop = false; if (!force) g_unPhase = 1;
+    StartTask((force ? L"Ищу остатки: " : L"Удаляю: ") + p.name, [p, force] {
+        if (force) { ScanLeft(p); return; }
+        std::wstring err; int r = RunUninstaller(p, g_unStop, err);
+        if (r == 1 || (r == 0 && g_unStop && !ProgramInstalled(p))) { Log(L"✔ Программа удалена: " + p.name); ScanLeft(p); }
+        else { g_unPhase = 0; Log(r < 0 ? L"✗ " + p.name + L": " + err : L"✗ " + p.name + L" осталась в системе: удаление отменено или не закончено"); }
+        g_unLoad = 0;
+    });
+}
+static void PageLeftovers() {
+    std::vector<Leftover> left; { std::lock_guard<std::mutex> lk(g_unMx); left = g_left; }
+    float y = PageHeader(L"Остатки программы", g_unProg.name);
+    int sel = 0; uint64_t size = 0, data = 0; for (auto& l : left) { if (l.sel) { sel++; size += l.size; if (l.data) data++; } }
+    float w1 = ButtonW(L"Готово", L"\xE73E");
+    if (Button(Id(L"undone"), Rc(X1 - w1, Y0 + 8, w1, 38), L"Готово", left.empty() ? BTN_PRIMARY : BTN_SECONDARY, !g_busy, L"\xE73E")) { g_unPhase = 0; g_unLoad = 0; ResetScroll(Id(L"scroll", P_UNINST)); return; }
+    if (!left.empty()) {
+        std::wstring t = sel ? Fmt(L"Удалить (%d)", sel) + (size ? L" · " + FormatSize(size) : L"") : std::wstring(L"Удалить");
+        float w2 = ButtonW(t, L"\xE74D");
+        float w3 = ButtonW(L"Выбрать всё", nullptr);
+        if (sel < (int)left.size() && Button(Id(L"unall"), Rc(X1 - w1 - w2 - 16 - w3, Y0 + 8, w3, 38), L"Выбрать всё", BTN_GHOST, !g_busy, nullptr)) { std::lock_guard<std::mutex> lk(g_unMx); for (auto& l : g_left) l.sel = true; }
+        if (Button(Id(L"undel"), Rc(X1 - w1 - 8 - w2, Y0 + 8, w2, 38), t, BTN_PRIMARY, sel > 0 && !g_busy, L"\xE74D"))
+            Confirm(L"Удалить остатки?", Fmt(L"Будет удалено: %d. Папки и файлы попадут в корзину, копия реестра сохранится — всё можно вернуть.", sel) +
+                    (data ? L"\n\nСреди выбранного есть настройки и сохранения. Если программа или игра ещё понадобится, снимите с них галочки." : L""), L"Удалить", [] {
+                StartTask(L"Удаляю остатки…", [] {
+                    std::vector<Leftover> v; { std::lock_guard<std::mutex> lk(g_unMx); v = g_left; }
+                    SYSTEMTIME st; GetLocalTime(&st); std::wstring n; for (wchar_t c : g_unProg.name) n += wcschr(L"\\/:*?\"<>|", c) ? L'_' : c; if (n.size() > 60) n.resize(60);
+                    std::wstring dir = UninstallBackupDir() + L"\\" + n + Fmt(L" %04d-%02d-%02d %02d-%02d-%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond); CreateDirectoryW(dir.c_str(), nullptr);
+                    int ok = 0, bad = 0; uint64_t freed = 0; std::vector<Leftover> rest; g_progTot = 0; for (auto& l : v) if (l.sel) g_progTot++;
+                    for (int i = 0; i < (int)v.size(); i++) {
+                        if (!v[i].sel) { rest.push_back(v[i]); continue; }
+                        std::wstring err; if (RemoveLeftover(v[i], dir, i, err)) { ok++; freed += v[i].size; } else { bad++; Log(L"  " + v[i].path + L": " + err); v[i].sel = false; v[i].note = err; rest.push_back(v[i]); }
+                        g_progCur++;
+                    }
+                    RemoveDirectoryW(dir.c_str());   // пустая папка копий не нужна; с файлами не удалится
+                    { std::lock_guard<std::mutex> lk(g_unMx); g_left = rest; }
+                    Log(Fmt(L"%s Остатки удалены: %d%s%s", bad ? L"✗" : L"✔", ok, freed ? (L", освобождено " + FormatSize(freed)).c_str() : L"", bad ? Fmt(L", не удалось: %d", bad).c_str() : L""));
+                });
+            });
+    }
+    BeginScroll(Id(L"scroll", P_UNINST), Rc(X0 - 4, y, CW + 12, Y1 - y));
+    if (left.empty()) {
+        Text(L"\xE73E", Rc(X0, y + 40, CW, 50), 38, C(GREEN), 400, AL_CENTER, true, false, F_ICON);
+        Text(L"Ничего не осталось", Rc(X0, y + 100, CW, 28), 18, C(TEXT), 600, AL_CENTER, true);
+        Text(L"Ни файлов, ни записей в реестре от этой программы больше нет.", Rc(X0, y + 130, CW, 24), 13, C(MUTED), 400, AL_CENTER, true);
+        EndScroll(y + 170); return;
+    }
+    static const wchar_t* HEAD[] = { L"Файлы и папки", L"Настройки и сохранения — удаляйте, если программа больше не нужна", L"Реестр, автозагрузка и службы" };
+    for (int g = 0; g < 3; g++) {
+        bool first = true;
+        for (int i = 0; i < (int)left.size(); i++) {
+            auto& l = left[i]; int lg = l.data ? 1 : l.kind == LF_DIR || l.kind == LF_FILE ? 0 : 2; if (lg != g) continue;
+            if (first) { Text(HEAD[g], Rc(X0 + 4, y + 4, CW, 22), 13, C(MUTED), 600, AL_LEFT, true); y += 32; first = false; }
+            R r = Rc(X0, y, CW, 54); uint64_t id = Id(L"left", i);
+            bool c = !g_busy && Clickable(id, r); float hv = std::min(HoverAnim(id, r), 1.f), s = Anim(id ^ 0x91ull, l.sel ? 1.f : 0.f, 16.f);
+            Card(r, hv);
+            R b = Rc(X0 + 18, y + 16, 22, 22); Stroke(b, Mix(C(DIM), C(ACC1), s), 6, 1.5f);
+            if (s > 0.01f) { FillAccent(b, 6, s); Text(L"\xE73E", b, 11, OnAccent(s), 400, AL_CENTER, true, false, F_ICON); }
+            const wchar_t* ic = l.kind == LF_DIR ? L"\xE8B7" : l.kind == LF_FILE ? L"\xE8A5" : l.kind == LF_SERVICE ? L"\xE912" : l.kind == LF_TASK ? L"\xE823" : L"\xE74C";
+            Text(ic, Rc(X0 + 54, y, 24, 54), 15, C(MUTED), 400, AL_LEFT, true, false, F_ICON);
+            std::wstring path = l.kind == LF_KEY || l.kind == LF_VALUE ? (l.root == HKEY_CURRENT_USER ? L"HKCU\\" : L"HKLM\\") + l.path + (l.value.empty() ? L"" : L" → " + l.value) : l.path;
+            Text(path, Rc(X0 + 86, y + 8, CW - 230, 20), 12.5f, C(TEXT), 500, AL_LEFT, true, false, F_MONO);
+            Text(l.note, Rc(X0 + 86, y + 28, CW - 230, 18), 12, C(MUTED), 400, AL_LEFT, true);
+            if (l.size) Text(FormatSize(l.size), Rc(X0 + CW - 130, y, 112, 54), 12.5f, C(MUTED), 600, AL_RIGHT, true);
+            if (c) { std::lock_guard<std::mutex> lk(g_unMx); if (i < (int)g_left.size()) g_left[i].sel = !g_left[i].sel; }
+            y += 60;
+        }
+        if (!first) y += 8;
+    }
+    EndScroll(y);
+}
+static void PageUninstall() {
+    if (g_unPhase == 2) { PageLeftovers(); return; }
+    if (g_unLoad == 0 && !g_busy) LoadPrograms();
+    std::vector<Program> v; { std::lock_guard<std::mutex> lk(g_unMx); v = g_progs; }
+    float y = PageHeader(L"Удаление программ", L"Удаляет программу и находит то, что она оставила: папки, ярлыки, записи в реестре");
+    float w1 = ButtonW(L"Копии реестра", L"\xE8B7");
+    if (Button(Id(L"unbak"), Rc(X1 - w1, Y0 + 8, w1, 38), L"Копии реестра", BTN_GHOST, true, L"\xE8B7")) OpenTarget(UninstallBackupDir());
+    if (g_unPhase == 1) {
+        Card(Rc(X0, y, CW, 180));
+        Spinner(X0 + 44, y + 52, 14);
+        Text(L"Удаляется: " + g_unProg.name, Rc(X0 + 80, y + 28, CW - 110, 28), 18, C(TEXT), 600, AL_LEFT, true);
+        Text(g_unProg.steam.empty() ? L"Следуйте окну деинсталлятора. Когда он закончит, программа сама найдёт остатки."
+                                    : L"Подтвердите удаление в окне Steam. Когда игра удалится, программа сама найдёт остатки.", Rc(X0 + 80, y + 60, CW - 110, 40), 13, C(MUTED), 400, AL_LEFT, false, true);
+        if (Button(Id(L"unskip"), Rc(X0 + 80, y + 116, 230, 40), L"Не ждать деинсталлятор", BTN_SECONDARY, !g_unStop, nullptr, 13)) g_unStop = true;
+        return;
+    }
+    SearchBox(Rc(X0, y, CW, 42), L"Поиск: название или издатель…");
+    y += 54;
+    int comp = 0; uint64_t total = 0; for (auto& p : v) { if (p.component) comp++; else total += p.size; }
+    {
+        float cx = X0, w = 0; const std::wstring L[] = { L"По имени", L"Сначала большие", L"Сначала новые", Fmt(L"Компоненты  %d", comp) };
+        for (int i = 0; i < 4; i++) { if (Chip(Id(L"unsort", i), cx, y, L[i], g_unSort == i, w)) { g_unSort = i; ResetScroll(Id(L"scroll", P_UNINST)); } cx += w + 8; }
+        Text(g_unLoad == 2 ? Fmt(L"Программ: %d · %s", (int)v.size() - comp, FormatSize(total).c_str()) : L"Читаю список…", Rc(X1 - 260, y, 256, 32), 12.5f, C(MUTED), 500, AL_RIGHT, true);
+        y += 46;
+    }
+    if (g_unSort == 1) std::stable_sort(v.begin(), v.end(), [](const Program& a, const Program& b) { return a.size > b.size; });
+    if (g_unSort == 2) std::stable_sort(v.begin(), v.end(), [](const Program& a, const Program& b) { return a.date > b.date; });
+    std::wstring q = LowerW(g_search);
+    BeginScroll(Id(L"scroll", P_UNINST), Rc(X0 - 4, y, CW + 12, Y1 - y));
+    if (g_unSort == 3) {
+        const wchar_t* n = L"Это общие компоненты: Visual C++, .NET, драйверы. Без них могут перестать запускаться игры и программы. Удаляйте, только если точно знаете зачем.";
+        float nh = TextH(n, CW - 76, 12.5f) + 28; R nr = Rc(X0, y, CW, nh); Fill(nr, C(0x2A2314), 14); Stroke(nr, C(0x4A3B1C), 14);
+        Text(L"\xE7BA", Rc(X0 + 20, y + 14, 20, 20), 15, C(YELLOW), 400, AL_LEFT, true, false, F_ICON); Text(n, Rc(X0 + 52, y + 14, CW - 76, nh), 12.5f, C(0xE0D6C0), 400, AL_LEFT, false, true); y += nh + 10;
+    }
+    int shown = 0;
+    for (auto& p : v) {
+        bool hit = q.empty() || LowerW(p.name).find(q) != std::wstring::npos || LowerW(p.publisher).find(q) != std::wstring::npos;
+        if (!hit || (q.empty() && p.component != (g_unSort == 3))) continue;
+        shown++;
+        int key = (int)std::hash<std::wstring>{}(p.key);
+        R r = Rc(X0, y, CW, 62); uint64_t id = Id(L"prog", key); float hv = std::min(HoverAnim(id, r), 1.f);
+        Card(r, hv);
+        std::wstring ini; for (wchar_t c : p.name) if (iswalnum(c)) { ini = towupper(c); break; }
+        Fill(Rc(X0 + 16, y + 12, 38, 38), C(p.component ? YELLOW : ACC1, 0.14f), 10); Text(ini, Rc(X0 + 16, y + 12, 38, 38), 16, C(p.component ? YELLOW : ACC1), 700, AL_CENTER, true);
+        float tw = CW - 70 - 330;
+        Text(p.name, Rc(X0 + 70, y + 10, tw, 22), 14, C(TEXT), 600, AL_LEFT, true);
+        std::wstring s = p.publisher; if (!p.version.empty()) s += (s.empty() ? L"" : L"  ·  ") + p.version; if (p.date) s += (s.empty() ? L"" : L"  ·  ") + Fmt(L"%02d.%02d.%04d", p.date % 100, p.date / 100 % 100, p.date / 10000);
+        if (p.broken) s = L"деинсталлятор программы потерян — можно убрать остатки";
+        Text(s, Rc(X0 + 70, y + 32, tw, 20), 12, C(p.broken ? YELLOW : MUTED), 400, AL_LEFT, true);
+        if (p.size) Text(FormatSize(p.size), Rc(X0 + CW - 310, y, 130, 62), 13, C(p.size > (10ull << 30) ? TEXT : MUTED), 600, AL_RIGHT, true);
+        Program pr = p;
+        if (p.broken) { if (Button(Id(L"unforce", key), Rc(X0 + CW - 16 - 140, y + 13, 140, 36), L"Найти остатки", BTN_SECONDARY, !g_busy, nullptr, 12.5f)) { g_search.clear(); StartUninstall(pr, true); } }
+        else if (Button(Id(L"undo", key), Rc(X0 + CW - 16 - 110, y + 13, 110, 36), L"Удалить", BTN_DANGER, !g_busy, nullptr, 12.5f))
+            Confirm(L"Удалить «" + p.name + L"»?", (p.component ? std::wstring(L"Внимание: это общий компонент. Без него могут перестать запускаться другие программы и игры.\n\n") : std::wstring()) +
+                    (p.steam.empty() ? L"Откроется деинсталлятор программы. После него покажем, что осталось на диске и в реестре, — удалять ли это, решите вы." : L"Steam попросит подтвердить удаление. После него покажем, что осталось на диске и в реестре."),
+                    L"Удалить", [pr] { g_search.clear(); StartUninstall(pr, false); }, true);
+        y += 68;
+    }
+    if (!shown && g_unLoad == 2) { Text(L"Ничего не найдено", Rc(X0, y + 40, CW, 28), 16, C(TEXT), 600, AL_CENTER, true); y += 90; }
+    EndScroll(y);
+}
+
+// ============================================================ VALORANT
+static const std::vector<const wchar_t*> VAL_TWEAKS = {   // всё, что ускоряет игру и не мешает Vanguard: exp.vbs и exp.hyperv сюда нельзя
+    L"perf.plan", L"perf.parking", L"perf.throttle", L"perf.boost", L"perf.epp", L"perf.priosep", L"perf.usb", L"perf.aspm", L"perf.bgapps", L"perf.edge",
+    L"games.mode", L"games.dvr", L"games.mmcss", L"games.noreboot", L"gpu.windowed", L"input.accel" };
+// сеть для игр: задержка важнее экономии энергии; подходит и для «Интернета»
+static const std::vector<const wchar_t*> NET_GAME_TWEAKS = {
+    L"net.dop2p", L"net.bgdl", L"net.nagle", L"net.nicpower", L"net.intmod", L"net.rsc", L"net.flow", L"net.uso", L"net.wifi", L"net.dscp" };
+static std::vector<int> TweakIdx(const std::vector<const wchar_t*>& ids, int* on = nullptr, int* total = nullptr) {
+    std::vector<int> r; int a = 0, t = 0;
+    for (auto id : ids) for (int i = 0; i < (int)Tweaks().size(); i++) {
+        auto& tw = Tweaks()[i];
+        if (tw.id != id || !tw.available || (tw.desktopOnly && Sys().laptop)) continue;
+        t++; if (tw.applied) a++; else r.push_back(i);
+    }
+    if (on) *on = a; if (total) *total = t;
+    return r;
+}
+
+static void PageValorant() {
+    float y = PageHeader(L"Valorant буст", L"Жёсткий профиль на максимум FPS, система, сеть и проверка Vanguard");
+    if (Button(Id(L"vlback"), Rc(X1 - 190, Y0 + 8, 190, 38), L"Все игры", BTN_GHOST, true, L"\xE72B")) g_page = P_GAMES;
+    static ValorantInfo v; static VanguardInfo g; static ULONGLONG at = 0; static bool wasBusy = false;
+    if (!at || GetTickCount64() - at > 2000 || wasBusy != g_busy) { v = ValorantScan(); g = VanguardScan(); at = GetTickCount64(); wasBusy = g_busy; }
+    const GameInfo* game = nullptr; int gi = -1;
+    for (int i = 0; i < (int)g_games.size(); i++) if (g_games[i].cfg == GCFG_VALORANT) { game = &g_games[i]; gi = i; break; }
+
+    BeginScroll(Id(L"scroll", P_VALORANT), Rc(X0 - 4, y, CW + 12, Y1 - y));
+    if (!v.found) {
+        Card(Rc(X0, y, CW, 104));
+        Text(game ? L"Запустите VALORANT один раз" : L"VALORANT не найден", Rc(X0 + 24, y + 20, CW - 48, 28), 18, C(TEXT), 600, AL_LEFT, true);
+        Text(L"Файл настроек графики появляется после первого входа в игру. Системную часть можно включить в разделах твиков.", Rc(X0 + 24, y + 54, CW - 48, 40), 13, C(MUTED), 400, AL_LEFT, false, true);
+        EndScroll(y + 104);
+        return;
+    }
+    // --- текущие настройки
+    float wl = CW * 0.44f, wr = CW - wl - 16;
+    const float rowsH = 46 + 10 * 30 + 12;
+    Card(Rc(X0, y, wl, rowsH));
+    Text(L"Текущие настройки", Rc(X0 + 20, y + 16, wl - 40, 20), 13, C(MUTED), 600, AL_LEFT, true);
+    float ry = y + 44;
+    auto row = [&](const std::wstring& k, const std::wstring& val, int good) {   // good: 1 — хорошо, 0 — можно лучше, −1 — просто сведения
+        Text(k, Rc(X0 + 20, ry, 200, 26), 12.5f, C(MUTED), 400, AL_LEFT, true);
+        Text(val, Rc(X0 + 200, ry, wl - 244, 26), 12.5f, good == 0 ? C(YELLOW) : C(TEXT), 600, AL_RIGHT, true);
+        if (good >= 0) Text(good ? L"\xE73E" : L"\xE7BA", Rc(X0 + wl - 38, ry, 18, 26), 11, good ? C(GREEN) : C(YELLOW), 400, AL_LEFT, true, false, F_ICON);
+        ry += 30;
+    };
+    auto lvl = [](int q) -> std::wstring { return q < 0 ? L"по умолчанию" : q == 0 ? L"низкое" : q == 1 ? L"среднее" : L"высокое"; };
+    row(L"Материалы", lvl(v.material), v.material == 0);
+    row(L"Текстуры", lvl(v.texture), v.texture == 0);
+    row(L"Детализация", lvl(v.detail), v.detail == 0);
+    row(L"Сглаживание", v.aa < 0 ? L"по умолчанию" : v.aa ? L"включено" : L"выкл", v.aa == 0);
+    row(L"Анизотропная фильтрация", v.aniso < 0 ? std::wstring(L"по умолчанию") : Fmt(L"%dx", v.aniso), v.aniso >= 0 && v.aniso <= 1);
+    row(L"Тени", v.shadows < 0 ? L"по умолчанию" : v.shadows ? L"включены" : L"выкл", v.shadows == 0);
+    row(L"Вертикальная синхронизация", v.vsync ? L"вкл" : L"выкл", !v.vsync);
+    row(L"Лимит FPS в файле", v.fpsCap ? Fmt(L"%d", v.fpsCap) : std::wstring(L"нет"), !v.fpsCap);
+    row(L"Режим экрана", v.fullscreen ? L"полный экран" : L"в окне", v.fullscreen);
+    row(L"Разрешение", v.resolution, -1);
+
+    // --- жёсткая оптимизация
+    float ax = X0 + wl + 16, ay = y + 16;
+    R act = Rc(ax, y, wr, rowsH);
+    HeroCard(act, 16);
+    int on = 0, tot = 0, nOn = 0, nTot = 0;
+    auto todo = TweakIdx(VAL_TWEAKS, &on, &tot), netTodo = TweakIdx(NET_GAME_TWEAKS, &nOn, &nTot);
+    bool boost = gi >= 0 && gi < (int)g_gameBoost.size() && g_gameBoost[gi];
+    bool boostable = game && !game->exe.empty();
+    bool all = v.minimal && todo.empty() && netTodo.empty() && (boost || !boostable);
+    Text(all ? L"Всё выжато: оптимизация включена" : L"Жёсткая оптимизация", Rc(ax + 20, ay, wr - 40, 30), 19, C(TEXT), 600, AL_LEFT, true);
+    ay += 36;
+    auto item = [&](const std::wstring& t, const std::wstring& st, bool ok) {
+        Text(ok ? L"\xE73E" : L"\xE76C", Rc(ax + 20, ay, 18, 24), 11, C(ok ? GREEN : MUTED), 400, AL_LEFT, true, false, F_ICON);
+        Text(t, Rc(ax + 42, ay, wr - 180, 24), 13, C(TEXT), 500, AL_LEFT, true);
+        Text(st, Rc(ax + wr - 150, ay, 130, 24), 12.5f, C(ok ? GREEN : MUTED), 600, AL_RIGHT, true);
+        ay += 28;
+    };
+    item(L"Графика игры на абсолютном минимуме", v.minimal ? L"готово" : L"не включена", v.minimal);
+    item(L"Приоритет процессора и мощная видеокарта", boost ? L"готово" : boostable ? L"не включено" : L"игра не найдена", boost);
+    item(L"Питание, планировщик, мышь, фон", Fmt(L"%d из %d", on, tot), todo.empty());
+    item(L"Сеть: меньше задержка и разброс пинга", Fmt(L"%d из %d", nOn, nTot), netTodo.empty());
+    ay += 6;
+    std::wstring d = v.backup && !v.minimal
+        ? L"Игра вернула часть своих настроек (например, из облака Riot). Примените ещё раз; если вернёт снова — выставьте низкую графику в меню игры."
+        : Fmt(L"Картинка станет заметно проще, противники видны как раньше. Разрешение, прицел, чувствительность и клавиши не меняются. Копия настроек сохраняется, аккаунтов Riot на этом ПК: %d.", v.accounts);
+    float dh = TextH(d, wr - 40, 12.5f);
+    Text(d, Rc(ax + 20, ay, wr - 40, dh + 2), 12.5f, C(MUTED), 400, AL_LEFT, false, true);
+    float by = y + rowsH - 20 - 42;
+    std::wstring lbl = v.running ? L"Закройте VALORANT" : all ? L"Уже включено" : L"Включить всё";
+    if (Button(Id(L"vlhard"), Rc(ax + 20, by, 190, 42), lbl, BTN_PRIMARY, !v.running && !all && !g_busy, L"\xE945", 14)) {
+        int bk = -1;
+        if (boostable && !boost) { Tweak& t = GameBoostTweak(*game); for (int k = 0; k < (int)GameTweaks().size(); k++) if (&GameTweaks()[k] == &t) bk = k; }
+        std::vector<int> sys = todo; sys.insert(sys.end(), netTodo.begin(), netTodo.end());
+        Confirm(L"Жёсткая оптимизация для VALORANT",
+                Fmt(L"Графика игры станет минимальной, игра получит высокий приоритет, включатся твики Windows и сети: %d.\n\nНа ноутбуке от батареи твики питания сильнее её расходуют. Сеть может на секунду пропасть. После применения перезагрузите компьютер.\n\nКаждый твик можно выключить в его разделе, графику — вернуть кнопкой.", (int)sys.size()),
+                L"Включить", [sys, bk] {
+                    StartTask(L"Оптимизация VALORANT…", [sys, bk] {
+                        int ch = 0; std::wstring err;
+                        bool ok = ValorantApply(ch, err);
+                        Log(ok ? Fmt(L"→ VALORANT: изменено настроек графики — %d", ch) : L"✗ VALORANT: " + err);
+                        if (bk >= 0) ApplyTweak(GameTweaks()[bk]);
+                        ApplyList(sys, true);
+                        Log(ok ? L"✔ VALORANT оптимизирован — перезагрузите компьютер и проверьте FPS" : L"✗ Твики включены, но графика VALORANT не изменена: " + err);
+                    });
+                });
+    }
+    if (v.backup && Button(Id(L"vlrestore"), Rc(ax + wr - 20 - ButtonW(L"Вернуть графику", L"\xE7A7"), by + 2, ButtonW(L"Вернуть графику", L"\xE7A7"), 38), L"Вернуть графику", BTN_GHOST, !v.running && !g_busy, L"\xE7A7")) {
+        std::wstring err;
+        if (ValorantRestore(err)) { Log(L"↺ VALORANT: настройки графики возвращены"); ShowToast(L"Графика VALORANT возвращена"); } else ShowToast(err, 2);
+        at = 0;
+    }
+    y += rowsH + 16;
+
+    // --- Vanguard
+    int vbs = -1;   // наши твики, которые отключают нужную Vanguard защиту
+    for (int i = 0; i < (int)Tweaks().size(); i++) if ((Tweaks()[i].id == L"exp.vbs" || Tweaks()[i].id == L"exp.hyperv") && Tweaks()[i].applied) vbs = i;
+    const wchar_t* vnote = vbs >= 0
+        ? L"Включён твик, который отключает целостность памяти. На части компьютеров Vanguard из-за этого не пустит в игру (ошибка VAN). Верните защиту и перезагрузите ПК."
+        : L"Vanguard — античит Riot. На части компьютеров он требует эти защиты и без них показывает ошибку VAN. Поэтому жёсткая оптимизация их не трогает, хотя без целостности памяти FPS бывает чуть выше.";
+    float nh = TextH(vnote, CW - 40, 12.5f), vh = 50 + nh + 14 + 58 + (vbs >= 0 ? 52 : 0) + 8;
+    Card(Rc(X0, y, CW, vh));
+    if (vbs >= 0) Stroke(Rc(X0, y, CW, vh), C(YELLOW, 0.7f), 16);
+    Text(L"Vanguard: запустится ли игра", Rc(X0 + 20, y + 14, CW - 40, 24), 15, C(TEXT), 600, AL_LEFT, true);
+    Text(vnote, Rc(X0 + 20, y + 44, CW - 40, nh + 2), 12.5f, C(MUTED), 400, AL_LEFT, false, true);
+    float cy = y + 50 + nh + 14, cwid = (CW - 40) / 4;
+    auto cell = [&](int k, const wchar_t* name, int st, const wchar_t* yes, const wchar_t* no) {
+        float x = X0 + 20 + k * cwid;
+        Text(name, Rc(x, cy, cwid - 10, 20), 12, C(MUTED), 400, AL_LEFT, true);
+        Text(st < 0 ? L"не удалось узнать" : st ? yes : no, Rc(x, cy + 20, cwid - 10, 24), 14, C(st < 0 ? DIM : st ? GREEN : YELLOW), 600, AL_LEFT, true);
+    };
+    cell(0, L"Драйвер Vanguard", g.installed ? (g.driverRunning ? 1 : 0) : 0, L"работает", g.installed ? L"не запущен — перезагрузите ПК" : L"не установлен");
+    cell(1, L"TPM 2.0", g.tpm2, L"включён", L"нет или выключен в BIOS");
+    cell(2, L"Secure Boot", g.secureBoot, L"включён", L"выключен в BIOS");
+    cell(3, L"Целостность памяти", g.hvci, L"включена", L"выключена");
+    if (vbs >= 0 && Button(Id(L"vlvbs"), Rc(X0 + 20, cy + 58, 200, 38), L"Вернуть защиту", BTN_SECONDARY, !g_busy, L"\xE7A7")) {
+        int i = vbs; StartTask(L"Возвращаю защиту…", [i] { RevertTweak(Tweaks()[i]); g_needReboot = true; Log(L"✔ Защита возвращена — перезагрузите компьютер"); });
+    }
+    y += vh + 16;
+
+    // --- что сделать в самой игре
+    std::vector<std::wstring> tips;
+    if (Sys().gpu.find(L"NVIDIA") != std::wstring::npos) tips.push_back(L"Видео → Общие → NVIDIA Reflex: «Вкл. + ускорение» — меньше задержка мыши");
+    tips.push_back(L"Видео → Качество графики: выключите виньетку, свечение, искажение и тени от своего оружия; многопоточный рендеринг — включите");
+    tips.push_back(L"Видео → Общие: все лимиты FPS выключите. Если кадры скачут, поставьте лимит чуть ниже того, что ПК держит в бою");
+    if (Sys().monHz > 0 && Sys().monMaxHz > Sys().monHz) tips.push_back(Fmt(L"Монитор работает на %d Гц, а умеет %d — исправьте в «Возможных проблемах»", Sys().monHz, Sys().monMaxHz));
+    if (Sys().ramModules == 1) tips.push_back(L"У вас одна планка ОЗУ. VALORANT упирается в процессор и память, вторая такая же планка заметно поднимет минимальный FPS");
+    tips.push_back(L"Проверьте результат на стрельбище: Alt+Tab и фоновые видео снижают FPS сильнее любых настроек");
+    float th = 50; for (auto& t : tips) th += TextH(t, CW - 60, 13) + 10;
+    Card(Rc(X0, y, CW, th + 6));
+    Text(L"Сделайте в самой игре — программа это не меняет", Rc(X0 + 20, y + 14, CW - 40, 22), 13, C(MUTED), 600, AL_LEFT, true);
+    float ty = y + 46;
+    for (auto& t : tips) {
+        float h = TextH(t, CW - 60, 13);
+        Circle(X0 + 25, ty + 9, 3, C(ACC1));
+        Text(t, Rc(X0 + 40, ty, CW - 60, h + 4), 13, C(0xD5D8E2), 400, AL_LEFT, false, true);
+        ty += h + 10;
+    }
+    y += th + 22;
+    y = MatchCard(y);
+    EndScroll(y);
+}
+
 // ============================================================ интернет
 static std::mutex g_netMx;
 static SpeedResult g_speed;
@@ -2889,6 +3461,12 @@ static void PageNet() {
         std::vector<int> l; for (int i : idx) { auto& t = Tweaks()[i]; if (t.available && (IsRecommended(t) || t.risk == RISK_SAFE)) l.push_back(i); }
         SelectedToast(SelectMany(l));
     }
+    float w0 = ButtonW(L"Максимум для игр", L"\xE7FC");
+    int ngOn = 0, ngTot = 0; auto ng = TweakIdx(NET_GAME_TWEAKS, &ngOn, &ngTot);
+    if (Button(Id(L"netgame"), Rc(X1 - w1 - 8 - w0, Y0 + 8, w0, 38), L"Максимум для игр", BTN_SECONDARY, !g_busy && !ng.empty(), L"\xE7FC"))
+        Confirm(L"Максимум для игр", Fmt(L"Включится %d из %d сетевых твиков: пакеты обрабатываются сразу, без пачек и экономии энергии, трафик игр получает приоритет, обновления не забивают канал.\n\nМеньше задержка и разброс пинга, чуть выше нагрузка на процессор. Расстояние до сервера и проблемы провайдера твики не исправят. Нужна перезагрузка.", (int)ng.size(), ngTot),
+                L"Включить", [ng] { for (int i : ng) g_sel.erase(i); StartTask(L"Сеть для игр…", [ng] { ApplyList(ng, true); Log(Fmt(L"✔ Сеть настроена для игр: твиков — %d. Перезагрузите компьютер", (int)ng.size())); }); });
+    w1 += w0 + 8;
     int pend = SelInCat(CAT_NET);
     Text(pend ? Fmt(L"Включено %d из %d · выбрано %d", ap, tot, pend) : Fmt(L"Включено %d из %d", ap, tot), Rc(X1 - w1 - 270, Y0 + 8, 258, 38), 12.5f, C(MUTED), 500, AL_RIGHT, true);
 
@@ -3570,12 +4148,15 @@ static const PalPage PAL_PAGES[] = {
     { P_SCAN, L"\xE721", L"Сканирование", L"проверка анализ" },
     { P_PROBLEMS, L"\xE7BA", L"Возможные проблемы", L"ошибки исправить герцы xmp" },
     { P_GAMES, L"\xE7FC", L"Игровой буст", L"игры fps" },
+    { P_FPS, L"\xE9D9", L"Замер FPS", L"тест бенчмарк до после сравнить твики кадры автопроверка" },
     { P_FORTNITE, L"\xE7FC", L"Fortnite", L"фортнайт" },
+    { P_VALORANT, L"\xE7FC", L"Valorant буст", L"валорант vanguard riot античит" },
     { P_NET, L"\xE774", L"Интернет", L"сеть dns скорость пинг wi-fi" },
     { P_CLEAN, L"\xE74D", L"Очистка", L"мусор кэш temp место диск" },
     { P_STARTUP, L"\xE7E8", L"Автозагрузка", L"автозапуск запуск windows" },
     { P_INSTALL, L"\xE896", L"Магазин программ", L"установить winget обновления программы" },
     { P_TOOLS, L"\xE90F", L"Инструменты", L"утилиты" },
+    { P_UNINST, L"\xE738", L"Удаление программ", L"деинсталлятор удалить приложение остатки реестр uninstall" },
     { P_DIAG, L"\xE9D9", L"Диагностика", L"пинг большие файлы диски smart здоровье ssd температура износ" },
     { P_THEME, L"\xE790", L"Оформление", L"тема цвет масштаб новый год снег" },
     { P_LOG, L"\xE8A5", L"Журнал", L"лог история" },
@@ -3781,11 +4362,14 @@ static void DrawApp() {
     else if (g_page == P_SCAN) PageScan();
     else if (g_page == P_GAMES) PageGames();
     else if (g_page == P_FORTNITE) PageFortnite();
+    else if (g_page == P_VALORANT) PageValorant();
     else if (g_page >= P_CAT0 && g_page < P_CAT0 + CAT_COUNT) PageCategory(g_page - P_CAT0);
     else if (g_page == P_CLEAN) PageClean();
     else if (g_page == P_STARTUP) PageStartup();
     else if (g_page == P_INSTALL) PageInstall();
     else if (g_page == P_TOOLS) PageTools();
+    else if (g_page == P_UNINST) PageUninstall();
+    else if (g_page == P_FPS) PageFps();
     else if (g_page == P_DIAG) PageDiag();
     else if (g_page == P_THEME) PageTheme();
     else if (g_page == P_LOG) PageLog();
@@ -3937,7 +4521,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_MOUSELEAVE: in.mx = in.my = -1e6f; InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_LBUTTONDOWN:
         in.mx = GET_X_LPARAM(lp) / g_scale; in.my = GET_Y_LPARAM(lp) / g_scale;
-        if ((g_page == P_INSTALL || g_page == P_TOOLS) && !g_modal.open && g_ob == OB_NONE)   // фокус поиска — сразу при нажатии
+        if (SearchPage() && !g_modal.open && g_ob == OB_NONE)   // фокус поиска — сразу при нажатии
             g_searchFocus = in.mx >= g_searchRect.left && in.mx < g_searchRect.right && in.my >= g_searchRect.top && in.my < g_searchRect.bottom;
         in.down = true; in.pressed = true; SetCapture(h); InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_LBUTTONUP:
@@ -3946,7 +4530,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: in.wheel += GET_WHEEL_DELTA_WPARAM(wp) / 120.f; InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
-            bool inSearch = (g_page == P_INSTALL || g_page == P_TOOLS) && g_ob == OB_NONE && !g_modal.open && in.mx >= g_searchRect.left && in.mx < g_searchRect.right - 40 &&
+            bool inSearch = SearchPage() && g_ob == OB_NONE && !g_modal.open && in.mx >= g_searchRect.left && in.mx < g_searchRect.right - 40 &&
                             in.my >= g_searchRect.top && in.my < g_searchRect.bottom;
             SetCursor(LoadCursor(nullptr, inSearch ? IDC_IBEAM : wantHand ? IDC_HAND : IDC_ARROW));
             return TRUE;
@@ -3967,8 +4551,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             else if (wp == VK_RETURN) g_palEnter = true;
         } else if (wp == VK_ESCAPE) {
             if (g_modal.open) g_modal.open = false;
-            else if (g_page == P_INSTALL || g_page == P_TOOLS) { if (!g_search.empty()) { g_search.clear(); ResetScroll(Id(L"scroll", g_page)); } else g_searchFocus = false; }
-        } else if (wp == 'F' && (GetKeyState(VK_CONTROL) & 0x8000) && g_ob == OB_NONE) { if (g_page != P_TOOLS && g_page != P_INSTALL) { g_search.clear(); g_page = P_INSTALL; g_keepFocus = true; } g_searchFocus = true; }
+            else if (SearchPage()) { if (!g_search.empty()) { g_search.clear(); ResetScroll(Id(L"scroll", g_page)); } else g_searchFocus = false; }
+        } else if (wp == 'F' && (GetKeyState(VK_CONTROL) & 0x8000) && g_ob == OB_NONE) { if (!SearchPage()) { g_search.clear(); g_page = P_INSTALL; g_keepFocus = true; } g_searchFocus = true; }
         InvalidateRect(h, nullptr, FALSE);
         return 0;
     case WM_CHAR:
@@ -3998,7 +4582,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
-        if ((g_page == P_INSTALL || g_page == P_TOOLS) && g_searchFocus && !g_modal.open && g_ob == OB_NONE) {
+        if (SearchPage() && g_searchFocus && !g_modal.open && g_ob == OB_NONE) {
             wchar_t c = (wchar_t)wp;
             if (c == 8) { if (!g_search.empty()) g_search.pop_back(); }
             else if (c == 127) g_search.clear();
@@ -4055,12 +4639,29 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_CLOSE:
         if (g_busy) { Log(L"Дождитесь завершения операции"); return 0; }
         DestroyWindow(h); return 0;
-    case WM_DESTROY: SetMatchMode(false); PostQuitMessage(0); return 0;   // вернуть приоритеты фоновых программ
+    case WM_HOTKEY: if (wp == HK_FPS) { if (g_fpsPhase) g_fpsStop = true; else if (!g_busy) FpsStart(false); } return 0;   // Ctrl+Shift+F8: замер прямо из игры
+    case WM_DESTROY: FpsEngineStop(); SetMatchMode(false); PostQuitMessage(0); return 0;   // вернуть приоритеты фоновых программ
     }
     return DefWindowProcW(h, m, wp, lp);
 }
 
 // ============================================================ режим скриншотов (для проверки интерфейса)
+// --valtest <копия папки Config> <отчёт>: применить и вернуть настройки VALORANT на копии
+static int ValorantTest(const std::wstring& dir, const std::wstring& out) {
+    ValorantSetBase(dir);
+    auto line = [](const ValorantInfo& v) { return Fmt(L"аккаунтов %d, минимум=%d, копия=%d, материалы %d, текстуры %d, детали %d, сглаживание %d, фильтрация %d, тени %d, sg %.1f\r\n",
+                                                     v.accounts, v.minimal, v.backup, v.material, v.texture, v.detail, v.aa, v.aniso, v.shadows, v.quality); };
+    std::wstring r = L"до:       " + line(ValorantScan()), err; int ch = 0;
+    bool ok = ValorantApply(ch, err); r += Fmt(L"применить: %d, изменено %d %s\r\n", ok, ch, err.c_str()) + L"после:    " + line(ValorantScan());
+    ok = ValorantApply(ch, err); r += Fmt(L"повторно: %d, изменено %d\r\n", ok, ch);
+    if (GetFileAttributesW((dir + L"\\keep").c_str()) == INVALID_FILE_ATTRIBUTES) { ok = ValorantRestore(err); r += Fmt(L"вернуть:  %d %s\r\n", ok, err.c_str()) + L"итог:     " + line(ValorantScan()); }
+    VanguardInfo g = VanguardScan();
+    r += Fmt(L"Vanguard: установлен %d, драйвер %d, TPM2 %d, SecureBoot %d, HVCI %d, testsigning %d\r\n", g.installed, g.driverRunning, g.tpm2, g.secureBoot, g.hvci, g.testSigning);
+    HANDLE f = CreateFileW(out.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return 1;
+    std::string u = ToUtf8(r); DWORD n; WriteFile(f, u.data(), (DWORD)u.size(), &n, nullptr); CloseHandle(f);
+    return 0;
+}
 static bool g_shotsQuick = false;   // --quick: без пинга, поиска больших файлов и замера мусора
 static int Screenshots(const std::wstring& dir) {
     IWICImagingFactory* wic = nullptr;
@@ -4103,7 +4704,26 @@ static int Screenshots(const std::wstring& dir) {
         auto bf = FindBigFiles(500ull << 20, 25, nullptr);
         std::lock_guard<std::mutex> lk(g_diagMx); g_ping = pr; g_big = bf; g_bigDone = true;
     }
+    g_progs = EnumPrograms(); g_unLoad = 2; g_fpsLoaded = true;
+    {   // замер FPS: пусто, «лучше», «хуже», замер идёт, автопроверка
+        auto mk = [&](double a, double l, std::set<std::wstring> t) { FpsRun r; r.exe = L"game.exe"; r.title = L"Counter-Strike 2"; r.avg = a; r.low1 = l; r.low01 = l * .72; r.sec = 60; r.frames = (int)(a * 60); r.hz = 200; r.tweaks = t; r.when = NowFt() + g_runs.size(); r.boot = 5; for (int k = 0; k < 60; k++) r.series.push_back((float)(a + std::sin(k * .7) * 9 + std::sin(k * 2.3) * 5)); g_runs.push_back(r); };
+        g_page = P_FPS; settle(); save(L"fps_empty");
+        std::set<std::wstring> A = { L"games.mode" }, B = { L"games.mode", L"perf.boost", L"perf.parking" };
+        mk(231, 142, A); settle(); save(L"fps_before"); mk(228, 140, A); mk(233, 145, A); mk(252, 171, B); mk(255, 168, B); mk(250, 170, B); settle(); save(L"fps_better");
+        g_runs.clear(); mk(231, 142, A); mk(228, 140, A); mk(233, 145, A); mk(207, 118, B); mk(205, 121, B); mk(209, 117, B); settle(); save(L"fps_worse");
+        g_busy = true; g_fpsPhase = 2; g_fpsPct = 42; g_fpsLive = 236; settle(); save(L"fps_running"); g_busy = false; g_fpsPhase = 0;
+        g_fpsTab = 1; auto at = FpsAutoTweaks(); int vi = 0; for (int i : at) { FpsAuto a; a.id = Tweaks()[i].id; a.title = L"Counter-Strike 2"; a.when = NowFt(); double e = vi == 0 ? 1.04 : vi == 1 ? 0.97 : 1.003; a.verdict = vi == 0 ? FV_BETTER : vi == 1 ? FV_WORSE : FV_SAME; a.avg = { 231, 231 * e, (e - 1) * 100, 1.2, 0 }; a.low1 = { 142, 142 * e, (e - 1) * 100, 2.4, 0 }; if (vi < 3) g_auto.push_back(a); vi++; }
+        settle(); save(L"fps_auto"); g_fpsTab = 0; g_runs.clear(); g_auto.clear();
+    }
     for (int p = 0; p < P_COUNT; p++) { g_page = p; settle(); save(Fmt(L"page_%02d", p)); }
+    {
+        g_page = P_UNINST; g_unProg.name = L"Пример программы"; g_unPhase = 1; settle(); save(L"un_running");
+        Leftover a; a.path = L"C:\\Program Files\\Example"; a.note = L"папка программы"; a.sel = true; a.size = 212ull << 20;
+        Leftover b = a; b.path = L"C:\\Users\\User\\AppData\\Roaming\\Example"; b.note = L"настройки"; b.data = true; b.sel = false; b.size = 34ull << 20;
+        Leftover c; c.kind = LF_KEY; c.root = HKEY_CURRENT_USER; c.path = L"Software\\Example"; c.note = L"настройки в реестре"; c.sel = true;
+        Leftover d = c; d.kind = LF_VALUE; d.path = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"; d.value = L"Example"; d.note = L"автозагрузка";
+        g_left = { a, b, c, d }; g_unPhase = 2; settle(); save(L"un_left"); g_left.clear(); settle(); save(L"un_clean"); g_unPhase = 0;
+    }
     g_page = P_GAMES; settle(); save(L"games");
     {   // выбранные, но не применённые твики и панель «Применить»
         int k = 0; for (int i = 0; i < (int)Tweaks().size() && k < 3; i++) if (Tweaks()[i].cat == CAT_PERF && Tweaks()[i].available && !Tweaks()[i].applied) { SelSet(i, true); k++; }
@@ -4336,6 +4956,32 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
     bool onboard = false;   // --onboard: всегда начинать с выбора «новичок / профи» (запуск из AfterInstall)
     for (int i = 1; i < argc; i++) {
         if (i + 2 < argc && !wcscmp(argv[i], L"--steamtest")) return SteamTest(argv[i + 1], argv[i + 2]);
+        if (i + 1 < argc && (!wcscmp(argv[i], L"--fpstest") || (i + 2 < argc && !wcscmp(argv[i], L"--fpslive")))) {
+            // --fpstest отчёт: расчёты на выдуманных данных; --fpslive pid отчёт: настоящий замер и автопроверка на процессе (нужны права администратора)
+            bool live = !wcscmp(argv[i], L"--fpslive"); InitTweaks(); InitSysInfo(); RefreshTweakStates(); std::wstring r, err; bool ok = true; std::atomic<bool> stop{ false };
+            if (!live) ok = FpsSelfTest(r);
+            else {
+                DWORD pid = (DWORD)_wtoi(argv[i + 1]); ok = FpsEngine(err); FpsRun x; Sleep(1500);
+                if (ok) { ok = FpsMeasure(pid, 8, x, stop, nullptr, err, true); r += Fmt(L"замер: %d, %.1f с, кадров %d, средний %.1f, 1%% low %.1f, 0.1%% low %.1f %s\r\n", ok, x.sec, x.frames, x.avg, x.low1, x.low01, err.c_str()); }
+                GUID sc = ActiveScheme(); auto at = FpsAutoTweaks(); r += Fmt(L"твиков для автопроверки: %d\r\n", (int)at.size());
+                if (ok && !at.empty()) { bool was = TweakIsApplied(Tweaks()[at[0]]); FpsAuto a; err.clear(); bool k = FpsAutoTest(at[0], pid, a, stop, nullptr, err, 3, 5, true); bool now = TweakIsApplied(Tweaks()[at[0]]); GUID s2 = ActiveScheme(); std::wstring g;
+                    r += Fmt(L"автопроверка %s: %d %s | выкл %.1f вкл %.1f, %.2f%% ±%.2f%% | состояние твика %d → %d, схема та же %d, страховка убрана %d\r\n", Tweaks()[at[0]].id.c_str(), k, err.c_str(), a.avg.before, a.avg.after, a.avg.pct, a.avg.noise, was, now, IsEqualGUID(sc, s2), !RegReadSz(HKEY_CURRENT_USER, L"Software\\PCOptimizer", L"FpsAutoGuard", g)); ok = was == now; }
+                if (!err.empty()) r += err; FpsEngineStop();
+            }
+            HANDLE f = CreateFileW(argv[live ? i + 2 : i + 1], GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); if (f == INVALID_HANDLE_VALUE) return 2;
+            std::string u = "\xEF\xBB\xBF" + ToUtf8(r); DWORD n; WriteFile(f, u.data(), (DWORD)u.size(), &n, nullptr); CloseHandle(f); return ok ? 0 : 1;
+        }
+        if (i + 1 < argc && !wcscmp(argv[i], L"--protest")) {
+            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); InitTweaks(); InitSysInfo(); std::wstring r; bool ok = ProTweakTest(r);
+            HANDLE f = CreateFileW(argv[i + 1], GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); if (f == INVALID_HANDLE_VALUE) return 2;
+            std::string u = "\xEF\xBB\xBF" + ToUtf8(r); DWORD n; WriteFile(f, u.data(), (DWORD)u.size(), &n, nullptr); CloseHandle(f); return ok ? 0 : 1;
+        }
+        if (i + 1 < argc && !wcscmp(argv[i], L"--uninsttest")) {   // проверка поиска остатков: чужое не трогает, полный цикл на выдуманной программе
+            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); std::wstring r; bool ok = UninstallSelfTest(r);
+            HANDLE f = CreateFileW(argv[i + 1], GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); if (f == INVALID_HANDLE_VALUE) return 2;
+            std::string u = "\xEF\xBB\xBF" + ToUtf8(r); DWORD n; WriteFile(f, u.data(), (DWORD)u.size(), &n, nullptr); CloseHandle(f); return ok ? 0 : 1;
+        }
+        if (i + 2 < argc && !wcscmp(argv[i], L"--valtest")) return ValorantTest(argv[i + 1], argv[i + 2]);
         if (!wcscmp(argv[i], L"--noadmin")) noAdmin = true;
         if (!wcscmp(argv[i], L"--quick")) g_shotsQuick = true;
         if (!wcscmp(argv[i], L"--onboard")) onboard = true;
@@ -4347,7 +4993,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
         if (!wcscmp(argv[i], L"--ny")) g_nyForce = _wtoi(argv[i + 1]) ? 1 : 0;   // проверка: 1 — сезон, 0 — не сезон
         if (!wcscmp(argv[i], L"--framestat")) g_frameStatFile = argv[i + 1];   // проверка: счётчики кадров раз в секунду
         if (!wcscmp(argv[i], L"--snowtest")) g_snowTest = _wtoi(argv[i + 1]) != 0;
-        if (!wcscmp(argv[i], L"--page")) g_startPage = !wcscmp(argv[i + 1], L"monitor") ? P_MONITOR : !wcscmp(argv[i + 1], L"home") ? P_HOME : -1;
+        if (!wcscmp(argv[i], L"--page")) g_startPage = !wcscmp(argv[i + 1], L"monitor") ? P_MONITOR : !wcscmp(argv[i + 1], L"uninstall") ? P_UNINST : !wcscmp(argv[i + 1], L"fps") ? P_FPS : !wcscmp(argv[i + 1], L"home") ? P_HOME : -1;
     }
     if (shots.empty() && selftest.empty() && tweaktest.empty() && !noAdmin && !IsAdmin()) {
         wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -4400,6 +5046,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
     ApplySavedToolOpts();
     StartScan();          // при запуске сразу сканируем ПК
     if (g_startPage >= 0) g_page = g_startPage;   // --page: проверка нагрузки страниц с графиками
+    if (FpsAutoRecover()) Log(L"↺ Автопроверка FPS была прервана — настройки питания возвращены");
     StartWingetDetect();  // параллельно — какие программы установлены и что можно обновить
 
     MSG msg;

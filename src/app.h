@@ -11,10 +11,12 @@
 #include <functional>
 #include <cstdint>
 #include <map>
+#include <atomic>
+#include <set>
 
 // ============================================================ о программе
 #define APP_NAME    L"FullOptimizer"
-#define APP_VERSION L"3.2"
+#define APP_VERSION L"3.6"
 #define APP_AUTHOR  L"Denuver"
 #define APP_GITHUB  L"https://github.com/Denuver"
 
@@ -166,7 +168,7 @@ std::vector<std::wstring> ReadTweakProfile(const std::wstring& path);
 std::wstring PickProfileFile(HWND owner);
 
 // ============================================================ игровой буст (games.cpp)
-enum { GCFG_NONE, GCFG_FORTNITE, GCFG_CS2, GCFG_APEX, GCFG_MINECRAFT, GCFG_GTA5, GCFG_ROCKET, GCFG_LOL, GCFG_UE };
+enum { GCFG_NONE, GCFG_FORTNITE, GCFG_CS2, GCFG_APEX, GCFG_MINECRAFT, GCFG_GTA5, GCFG_ROCKET, GCFG_LOL, GCFG_UE, GCFG_VALORANT };
 struct GameInfo {
     std::wstring key, name, source, dir, exe; int cfg = GCFG_NONE;
     std::vector<std::wstring> cfgDirs;   // где искать настройки игры на Unreal Engine
@@ -211,6 +213,66 @@ bool FortniteApplyLate(int fpsCap, std::wstring& err);   // профиль дл�
 bool FortniteRestore(std::wstring& err);
 bool FortniteSelfTest(const std::wstring& copyPath, std::wstring& report);
 bool ProcessRunning(const wchar_t* exe);
+
+// ============================================================ замер FPS (fpsbench.cpp)
+struct FpsRun {
+    unsigned long long when = 0, boot = 0;      // когда и после какой загрузки Windows
+    std::wstring exe, title; double sec = 0, avg = 0, low1 = 0, low01 = 0; int frames = 0, hz = 0;
+    std::set<std::wstring> tweaks;              // какие твики были включены
+    std::vector<float> series;                  // ход FPS для графика
+};
+struct FpsDelta { double before = 0, after = 0, pct = 0, noise = 0; int sign = 0; };   // sign: изменение больше погрешности — вверх или вниз
+enum { FV_SAME, FV_BETTER, FV_WORSE, FV_MIXED };
+struct FpsChange { std::wstring id; bool on = false, pending = false; };                // pending — ждёт перезагрузки
+struct FpsCompare {
+    bool have = false, pair = false, rough = false, capped = false; int verdict = FV_SAME, nBefore = 0, nAfter = 0, pending = 0;
+    FpsRun before, after; FpsDelta avg, low1, low01; std::vector<FpsChange> changed;
+};
+struct FpsAuto { std::wstring id, title; unsigned long long when = 0; int verdict = FV_SAME; FpsDelta avg, low1; };   // before — твик выключен, after — включён
+std::vector<FpsRun> FpsLoadRuns(); bool FpsSaveRuns(const std::vector<FpsRun>& v);
+std::vector<FpsAuto> FpsLoadAuto(); void FpsSaveAuto(const std::vector<FpsAuto>& v);
+std::set<std::wstring> FpsTweakSet(); unsigned long long FpsBootId();
+FpsCompare FpsMakeCompare(const std::vector<FpsRun>& all, const std::wstring& exe);
+bool FpsEngine(std::wstring& err); void FpsEngineStop(); double FpsNow(DWORD pid);
+DWORD FpsForeground(std::wstring& exe, std::wstring& title);
+bool FpsMeasure(DWORD pid, int sec, FpsRun& r, const std::atomic<bool>& stop, std::function<void(int)> tick, std::wstring& err, bool anyWindow);
+std::vector<int> FpsAutoTweaks();
+bool FpsAutoTest(int tweak, DWORD pid, FpsAuto& out, const std::atomic<bool>& stop, std::function<void(int)> tick, std::wstring& err, int pairs, int blockSec, bool anyWindow);
+bool FpsAutoRecover();                          // вернуть питание, если автопроверку прервало выключение ПК
+bool FpsSelfTest(std::wstring& report);
+bool ProTweakTest(std::wstring& report);        // применить и вернуть каждый твик из tweaks_pro.cpp (нужны права администратора)
+
+// ============================================================ удаление программ (uninstall.cpp)
+struct Program {
+    std::wstring name, publisher, version, location, uninst, uninstDir, key, id, steam;   // uninstDir — где лежит деинсталлятор; steam — номер игры
+    HKEY root = HKEY_LOCAL_MACHINE; uint64_t size = 0; int date = 0;                      // date — ГГГГММДД
+    bool component = false, msi = false, broken = false;                                  // component — Visual C++, .NET, драйверы; broken — деинсталлятора нет
+};
+enum { LF_DIR, LF_FILE, LF_KEY, LF_VALUE, LF_SERVICE, LF_TASK };
+struct Leftover { int kind = LF_DIR; HKEY root = nullptr; std::wstring path, value, note; uint64_t size = 0; bool sel = false, data = false; };   // data — настройки и сохранения
+std::vector<Program> EnumPrograms();
+bool ProgramInstalled(const Program& p);
+uint64_t FolderSize(const std::wstring& dir, const std::atomic<bool>* stop);
+int  RunUninstaller(const Program& p, const std::atomic<bool>& stop, std::wstring& err);   // 1 — удалена, 0 — осталась, −1 — не запустился
+std::vector<Leftover> FindLeftovers(const Program& p);
+bool RemoveLeftover(const Leftover& l, const std::wstring& backupDir, int index, std::wstring& err);   // файлы — в корзину, реестр — с копией .reg
+std::wstring UninstallBackupDir();
+bool UninstallSelfTest(std::wstring& report);
+
+// ============================================================ VALORANT (valorant.cpp)
+// уровни: −1 — в файле нет (стандартное значение игры), 0 — минимум
+struct ValorantInfo {
+    bool found = false, running = false, backup = false, minimal = false, vsync = false, fullscreen = true;
+    int accounts = 0, detail = -1, material = -1, texture = -1, aa = -1, aniso = -1, reflex = -1, shadows = -1, fpsCap = 0;
+    float quality = -1;
+    std::wstring resolution;
+};
+struct VanguardInfo { bool installed = false, driverRunning = false, testSigning = false; int tpm2 = -1, secureBoot = -1, hvci = -1; };   // −1 — не удалось узнать
+ValorantInfo ValorantScan();
+VanguardInfo VanguardScan();
+bool ValorantApply(int& changed, std::wstring& err);
+bool ValorantRestore(std::wstring& err);          // возвращает только графику: прицел и чувствительность остаются
+void ValorantSetBase(const std::wstring& dir);    // проверка на копии папки настроек
 
 // ============================================================ информация о системе
 struct Tip { int level; std::wstring text; };   // 0 = ок, 1 = совет, 2 = важно

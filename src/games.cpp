@@ -263,7 +263,7 @@ std::vector<GameInfo> DetectGames() {
         std::wstring base = drive + sub;
         if (!DirExists(base)) continue;
         std::wstring v = base + L"\\VALORANT\\live\\ShooterGame\\Binaries\\Win64\\VALORANT-Win64-Shipping.exe";
-        if (FileExists(v)) add({ L"riot.valorant", L"VALORANT", L"Riot Games", base + L"\\VALORANT", v, 0 });
+        if (FileExists(v)) add({ L"riot.valorant", L"VALORANT", L"Riot Games", base + L"\\VALORANT", v, GCFG_VALORANT });
         std::wstring l = base + L"\\League of Legends\\Game\\League of Legends.exe";
         if (FileExists(l)) add({ L"riot.lol", L"League of Legends", L"Riot Games", base + L"\\League of Legends", l, GCFG_LOL });
     }
@@ -327,7 +327,7 @@ std::vector<GameInfo> DetectGames() {
             wchar_t n[1024], v[512]{}; DWORD nc = 1024, vc = sizeof v - 2, t = 0;
             if (RegEnumValueW(k, i, n, &nc, nullptr, &t, (BYTE*)v, &vc) != ERROR_SUCCESS) break;
             if (t != REG_SZ || !FileExists(n)) continue;
-            GameInfo g{ L"custom." + LowerS(n), v, L"Добавлено вами", DirOf(n), n, IEq(NameOf(n), L"FortniteClient-Win64-Shipping.exe") ? GCFG_FORTNITE : 0 };
+            GameInfo g{ L"custom." + LowerS(n), v, L"Добавлено вами", DirOf(n), n, IEq(NameOf(n), L"FortniteClient-Win64-Shipping.exe") ? GCFG_FORTNITE : IEq(NameOf(n), L"VALORANT-Win64-Shipping.exe") ? GCFG_VALORANT : 0 };
             g.custom = true; add(g);
         }
         RegCloseKey(k);
